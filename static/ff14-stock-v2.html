@@ -158,7 +158,6 @@ button:disabled { opacity: .45; cursor: default; }
 }
 .item-card:hover { border-color: var(--line); }
 .item-card.selected { border-color: var(--accent); }
-.item-card.warn-stack { border-left: 3px solid var(--warn); }
 .item-main {
   display: grid; grid-template-columns: 36px 1fr auto auto 28px; align-items: center;
   gap: 10px; padding: 8px 12px; cursor: pointer; user-select: none; min-height: 52px;
@@ -360,8 +359,8 @@ body.hide-cost .cost-note, body.hide-cost .cost-row, body.hide-cost .cost-field 
   background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
   padding: 12px; margin-bottom: 8px; display: flex; gap: 12px; align-items: center;
 }
-.safety-icon-wrap { width: 36px; height: 36px; border-radius: 4px; overflow: hidden; flex-shrink: 0; background: var(--panel-2); }
-.safety-icon-wrap img { width: 100%; height: 100%; object-fit: cover; }
+.safety-icon-wrap { width: 36px; height: 36px; border-radius: 4px; overflow: hidden; flex-shrink: 0; background: var(--panel-2); position: relative; }
+.safety-icon-wrap img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .safety-info { flex: 1; min-width: 0; }
 .safety-name { font-weight: 500; font-size: 13px; }
 .safety-nums { display: flex; gap: 12px; font-size: 12px; margin-top: 2px; }
@@ -842,13 +841,40 @@ async function search() {
 }
 
 // ━━━━━ 图标批量加载 ━━━━━
+const iconUrlCache = {};
+function classicIconUrl(url) {
+  const m = /path=ui\/icon\/(\d+)\/(\d+)_hr1\.tex/.exec(url || '');
+  return m ? `https://xivapi.com/i/${m[1]}/${m[2]}_hr1.png` : '';
+}
+function showIconImg(img, iconId) {
+  delete img.dataset.loading;
+  img.dataset.loaded = '1';
+  img.style.opacity = '';
+  img.style.display = 'block';
+  if (iconId && (img.currentSrc || img.src)) iconUrlCache[iconId] = img.currentSrc || img.src;
+  const ph = img.parentElement && img.parentElement.querySelector('[data-icon-ph]');
+  if (ph) ph.hidden = true;
+}
+function hideIconImg(img) {
+  img.onerror = null;
+  img.onload = null;
+  delete img.dataset.loading;
+  delete img.dataset.loaded;
+  img.style.display = 'none';
+  img.style.opacity = '';
+  img.removeAttribute('src');
+  const ph = img.parentElement && img.parentElement.querySelector('[data-icon-ph]');
+  if (ph) ph.hidden = false;
+}
 async function batchLoadIcons(items) {
   if (!items.length) return;
   const toFetch = [];
   items.forEach(it => {
+    if (!it.item_id) return;
     const icon = it.icon ? String(it.icon) : '';
     const key = String(it.item_id);   // 统一按 item_id 作键，与 data-icon 一致
-    if (icon.startsWith('http') || icon.startsWith('/')) setIconEl(key, icon);
+    if (iconUrlCache[key]) setIconEl(key, iconUrlCache[key]);
+    else if (icon.startsWith('http') || icon.startsWith('/')) setIconEl(key, icon);
     else toFetch.push(key);
   });
   if (!toFetch.length) return;
@@ -858,8 +884,28 @@ async function batchLoadIcons(items) {
   } catch (_) {}
 }
 function setIconEl(iconId, url) {
-  document.querySelectorAll(`[data-icon="${iconId}"]`).forEach(img => { img.src = url; img.style.display = 'block'; });
-  document.querySelectorAll(`[data-icon-ph="${iconId}"]`).forEach(ph => { ph.hidden = true; });
+  const resolved = iconUrlCache[iconId] || url;
+  if (!resolved) return;
+  const fb = resolved === url ? classicIconUrl(url) : '';
+  document.querySelectorAll(`img[data-icon="${iconId}"]`).forEach(img => {
+    if (img.dataset.loaded === '1' || img.dataset.loading === '1') return;
+    img.dataset.loading = '1';
+    img.onload = () => showIconImg(img, iconId);
+    img.onerror = () => {
+      const next = img.dataset.fb;
+      if (next && img.src !== next) {
+        img.dataset.fb = '';
+        img.src = next;
+        return;
+      }
+      hideIconImg(img);
+    };
+    img.dataset.fb = fb;
+    img.style.opacity = iconUrlCache[iconId] ? '' : '0';
+    img.style.display = 'block';
+    img.src = resolved;
+    if (img.complete && img.naturalWidth > 0) showIconImg(img, iconId);
+  });
 }
 
 // ━━━━━ 成本栏 + 内联改均价（POST /api/cost，给无批次旧库存设基线单价） ━━━━━
@@ -952,13 +998,12 @@ function renderList() {
 
 function buildItemCard(it) {
   const hasStale = it.holders && it.holders.some(h => h.stale);
-  const stackWarn = it.stack && it.holders && it.holders.some(h => h.qty >= it.stack);
   const cardId = `${it.item_id}-${it.hq ? 'hq' : 'nq'}`;
   const isSelected = cardId === S.selectedItemId;
   const expanded = document.querySelector(`.item-card[data-id="${cardId}"]`)?.classList.contains('expanded');
   const holderCount = it.holders ? it.holders.length : 0; const iconId = it.item_id;
   const card = document.createElement('div');
-  card.className = `item-card${isSelected ? ' selected' : ''}${stackWarn ? ' warn-stack' : ''}${expanded ? ' expanded' : ''}`;
+  card.className = `item-card${isSelected ? ' selected' : ''}${expanded ? ' expanded' : ''}`;
   card.dataset.id = cardId;
   const hqBadge = it.hq ? `<span class="badge-hq">HQ</span>` : '';
   const alias = it.aliases && it.aliases.length ? `<div class="item-alias">${escHtml(it.aliases.slice(0,2).join(' · '))}</div>` : '';
@@ -967,7 +1012,7 @@ function buildItemCard(it) {
   card.innerHTML = `<div class="item-main" data-action="select" data-id="${cardId}">
     <div class="item-icon-wrap">
       <div class="item-icon-placeholder" data-icon-ph="${iconId}">◈</div>
-      <img data-icon="${iconId}" src="" alt="" style="display:none">
+      <img data-icon="${iconId}" alt="" style="display:none">
     </div>
     <div class="item-info">
       <div class="item-name-row"><span class="item-name">${escHtml(it.name)}</span>${hqBadge}${safetyMap[it.item_id] ? `<span class="badge-line" data-action="card-safety" data-id="${cardId}" title="安全线 ${safetyMap[it.item_id].min_qty}，点击设置">线 ${safetyMap[it.item_id].min_qty}</span>` : ''}</div>
@@ -991,14 +1036,13 @@ function buildItemCard(it) {
 function buildHolderRow(h, it) {
   const ageClass = h.stale ? 'holder-age stale' : 'holder-age';
   const hqBadge = h.hq ? `<span class="holder-hq-badge">HQ</span>` : '';
-  const stackWarn = it.stack && h.qty >= it.stack ? `<span style="color:var(--warn);font-size:11px" title="已达叠加上限">⚠</span>` : '';
   const da = `data-sid="${h.stock_id}" data-cid="${h.character_id}" data-name="${escHtml(it.name)}" data-loc="${escHtml(h.location)}" data-qty="${h.qty}" data-hq="${h.hq ? 1 : 0}" data-stack="${it.stack || 0}"`;
   return `<div class="holder-row">
     <div class="holder-info">
       <div class="holder-char">${escHtml(h.character)}@${escHtml(h.world)} ${hqBadge}</div>
       <div class="holder-loc">${escHtml(h.location)}</div>
     </div>
-    <div class="holder-qty-cell">${fmtNum(h.qty)} ${stackWarn}</div>
+    <div class="holder-qty-cell">${fmtNum(h.qty)}</div>
     <div class="${ageClass}">${escHtml(h.age_text || '')}</div>
     <div class="holder-ops">
       <button class="btn-mini" data-action="edit" ${da}>改</button>
@@ -1078,11 +1122,10 @@ function buildDetailHTML(it) {
   const holderHTML = (it.holders || []).map(h => {
     const ageClass = h.stale ? 'dh-age stale' : 'dh-age';
     const hqBadge2 = h.hq ? `<span class="badge-hq" style="font-size:10px">HQ</span>` : '';
-    const stackWarn = it.stack && h.qty >= it.stack ? `<span style="color:var(--warn)"> ⚠</span>` : '';
     const da = `data-sid="${h.stock_id}" data-cid="${h.character_id}" data-name="${escHtml(it.name)}" data-loc="${escHtml(h.location)}" data-qty="${h.qty}" data-hq="${h.hq ? 1 : 0}" data-stack="${it.stack || 0}"`;
     return `<div class="detail-holder-row">
       <div class="dh-top"><div class="dh-char">${escHtml(h.character)}@${escHtml(h.world)} ${hqBadge2}</div>
-      <div class="dh-qty">${fmtNum(h.qty)}${stackWarn}</div></div>
+      <div class="dh-qty">${fmtNum(h.qty)}</div></div>
       <div class="dh-loc-age"><span>${escHtml(h.location)}</span><span class="${ageClass}">${escHtml(h.age_text || '')}</span></div>
       <div class="dh-ops">
         <button class="btn-mini" data-action="edit" ${da}>改数量/位置</button>
@@ -1099,7 +1142,7 @@ function buildDetailHTML(it) {
   return `<div class="detail-head">
     <div class="detail-icon-wrap">
       <div class="item-icon-placeholder" data-icon-ph="${iconId}" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:24px;background:linear-gradient(135deg,#2a7180,#1a4a56);color:rgba(255,255,255,.6)">◈</div>
-      <img data-icon="${iconId}" src="" alt="" style="display:none">
+      <img data-icon="${iconId}" alt="" style="display:none">
     </div>
     <div style="flex:1">
       <div class="detail-name">${escHtml(it.name)} ${hqBadge}</div>
@@ -1294,7 +1337,7 @@ function renderSafetyModal(data) {
       <div class="safety-item">
         <div class="safety-icon-wrap">
           <div class="item-icon-placeholder" data-icon-ph="${ln.item_id}">◈</div>
-          <img data-icon="${ln.item_id}" src="" alt="" style="display:none">
+          <img data-icon="${ln.item_id}" alt="" style="display:none">
         </div>
         <div class="safety-info">
           <div class="safety-name">${escHtml(ln.name)}</div>

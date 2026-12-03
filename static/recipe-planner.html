@@ -96,8 +96,9 @@ body.dragging-row { user-select: none; -webkit-user-select: none; }
 .target-row .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .target-row input[type=number] { width: 82px; height: 30px; flex: 0 0 82px; }
 .target-row .del { height: 28px; padding: 0 10px; font-size: 12px; flex: 0 0 auto; white-space: nowrap; }
-.ic { width: 24px; height: 24px; border-radius: 4px; object-fit: cover; background: var(--panel-2); }
-.ic:not([src]) { visibility: hidden; }
+.ic { position: relative; display: inline-block; width: 24px; height: 24px; flex: 0 0 24px; border-radius: 4px; overflow: hidden; background: var(--panel-2); vertical-align: middle; }
+.ic-ph { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; font-size: 12px; background: linear-gradient(135deg, #2a7180 0%, #1a4a56 100%); color: rgba(255,255,255,.6); user-select: none; }
+.ic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .empty { padding: 24px 12px; text-align: center; color: var(--muted); font-size: 13px; }
 
 /* HQ 开关 */
@@ -603,13 +604,14 @@ function renderTargets() {
       `<label class="switch" title="HQ"><input type="checkbox" data-hq="${i}"${t.hq ? " checked" : ""}><span class="track"><span class="thumb"></span></span><span class="hq">HQ</span></label>`;
     return `<div class="target-row" data-row="${i}">
       <button class="drag-handle" data-drag="${i}" aria-label="拖拽排序，或聚焦后用上下方向键移动" title="拖拽排序">⠿</button>
-      <img class="ic" alt="" loading="lazy"${icons[String(t.item_id)] ? ` src="${esc(icons[String(t.item_id)])}"` : ""}>
+      ${iconFor(t.item_id)}
       <span class="nm" title="${esc(t.name)}">${esc(t.name)}</span>
       ${hqSwitch}
       <input type="number" data-qty="${i}" value="${t.quantity}" min="1" max="9999999" step="1" inputmode="numeric" aria-label="数量">
       <button class="btn-ghost del" data-del="${t.item_id}">删</button>
     </div>`;
   }).join("");
+  revealReadyIcons(list);
   syncRowDeleteButtons(); syncClearAll(); syncHqAll();
 }
 function syncRowDeleteButtons() {
@@ -723,10 +725,52 @@ function groupData(data) {
 }
 
 /* ━━━━━ 结果渲染 ━━━━━ */
-function iconFor(id) {
-  const src = icons[String(id)];
-  return `<img class="ic" alt="" loading="lazy"${src ? ` src="${esc(src)}"` : ""}>`;
+const loadedIconUrls = new Set();
+function classicIconUrl(url) {
+  const m = /path=ui\/icon\/(\d+)\/(\d+)_hr1\.tex/.exec(url || "");
+  return m ? "https://xivapi.com/i/" + m[1] + "/" + m[2] + "_hr1.png" : "";
 }
+function markIconLoaded(el) {
+  const resolved = el.currentSrc || el.getAttribute("src") || "";
+  if (resolved) {
+    loadedIconUrls.add(resolved);
+    if (el.dataset.icId) icons[el.dataset.icId] = resolved;
+  }
+  el.style.opacity = "";
+  const ph = el.previousElementSibling;
+  if (ph) ph.hidden = true;
+}
+function revealReadyIcons(root) {
+  (root || document).querySelectorAll("img[data-ic-id]").forEach(el => {
+    if (el.complete && el.naturalWidth > 0) markIconLoaded(el);
+  });
+}
+function iconFor(id) {
+  const key = String(id);
+  const src = icons[key];
+  if (!src) return '<span class="ic" aria-hidden="true"><span class="ic-ph">◈</span></span>';
+  const cached = loadedIconUrls.has(src);
+  const fb = cached ? "" : classicIconUrl(src);
+  return `<span class="ic" aria-hidden="true"><span class="ic-ph"${cached ? " hidden" : ""}>◈</span><img alt="" loading="lazy" data-ic-id="${esc(key)}"${fb ? ` data-fb="${esc(fb)}"` : ""} src="${esc(src)}"${cached ? "" : ' style="opacity:0"'}></span>`;
+}
+document.addEventListener("load", e => {
+  const el = e.target;
+  if (el && el.tagName === "IMG" && el.dataset.icId) markIconLoaded(el);
+}, true);
+document.addEventListener("error", e => {
+  const el = e.target;
+  if (!el || el.tagName !== "IMG" || !el.dataset.icId) return;
+  const fb = el.dataset.fb;
+  if (fb && el.src !== fb) {
+    el.dataset.fb = "";
+    el.src = fb;
+    return;
+  }
+  el.onerror = null;
+  const ph = el.previousElementSibling;
+  if (ph) ph.hidden = false;
+  el.remove();
+}, true);
 function render() {
   if (!lastData || !lastData.ok) return;
   const data = lastData, stock = !!data.stock, g = groupData(data);
@@ -794,6 +838,7 @@ function render() {
   const sortEl = $("sort"); sortEl.value = sortMode;
   sortEl.addEventListener("change", e => { sortMode = e.target.value; renderRows(); });
   renderRows();
+  revealReadyIcons($("result-body"));
 }
 function tabBtn(key, label, n) {
   return `<button role="tab" data-tab="${key}" class="${activeTab === key ? "on" : ""}" aria-selected="${activeTab === key}" tabindex="${activeTab === key ? 0 : -1}">${label} ${n}</button>`;
@@ -866,6 +911,7 @@ function renderRows() {
     overrides[b.dataset.src] = b.dataset.next; saveOverrides(); run();
   }));
   rows.querySelectorAll("[data-compare]").forEach(b => b.addEventListener("click", () => runCompare(Number(b.dataset.compare), Number(b.dataset.qty))));
+  revealReadyIcons(rows);
 }
 function rowEntry(e, stock) {
   const it = e.it;
