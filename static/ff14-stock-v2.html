@@ -503,6 +503,7 @@ body.hide-cost .cost-note, body.hide-cost .cost-row, body.hide-cost .cost-field 
   </div>
   <div class="topbar-actions">
     <button class="btn-ghost" onclick="location.href='recipe-planner.html'">算料清单</button>
+    <button class="btn-ghost" id="btn-ocr" hidden onclick="location.href='ocr-import.html'">截图录入</button>
     <button class="btn-ghost" id="btn-safety">安全线</button>
     <button class="btn-ghost" id="btn-pending" hidden>未确认</button>
     <button class="btn-ghost" id="btn-undo">撤销</button>
@@ -783,6 +784,7 @@ async function init() {
     try { S.hideCost = localStorage.getItem('ff14hidecost') === '1'; } catch (e) { S.hideCost = false; }
     document.body.classList.toggle('hide-cost', S.hideCost);
     if (S.local) $('exit-btn').hidden = false;
+    if (S.local) $('btn-ocr').hidden = false;
     applyLayout();
     S.locations = st.locations || []; S.characters = ch.characters || [];
     if (st.retainer_max) for (const k in st.retainer_max) retainerMax[k] = Math.max(Number(retainerMax[k]) || 0, Number(st.retainer_max[k]));

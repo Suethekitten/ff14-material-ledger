@@ -1,0 +1,1958 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>截图录入 · FF14 材料台账</title>
+<link rel="icon" type="image/svg+xml" href="/logo-16.svg">
+<link rel="alternate icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<style>
+/* ━━━━━ 设计令牌（与 V2 保持一致） ━━━━━ */
+:root {
+  --bg: #f0f2f5; --panel: #ffffff; --panel-2: #eef1f4; --text: #1a202c;
+  --muted: #5f6a76; --line: #e3e7ec; --accent: #2a7180; --accent-soft: #e9f3f5;
+  --warn: #b45309; --warn-bg: #fdf5e9; --danger: #b91c1c; --danger-soft: #fef2f2;
+  --ok: #15803d; --hq: #b8882a; --hq-soft: #fdf8ed;
+  --nav-bg: #1a2535; --nav-text: #c8d4e0; --nav-text-active: #ffffff;
+  --radius: 8px; --shadow: 0 1px 3px rgba(15,23,42,.08);
+  --shadow-lg: 0 8px 24px rgba(15,23,42,.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111418; --panel: #181d23; --panel-2: #20262e; --text: #e7ebf0;
+    --muted: #98a3b0; --line: #2a323b; --accent: #63b6c6; --accent-soft: #1c3138;
+    --warn: #eab069; --warn-bg: #2b2318; --danger: #f2777a; --danger-soft: #2b1a1a;
+    --ok: #5cc98a; --hq: #d4a84b; --hq-soft: #2b2318;
+    --nav-bg: #0d1117; --nav-text: #8b97a6; --nav-text-active: #e7ebf0;
+    --shadow: 0 1px 3px rgba(0,0,0,.3); --shadow-lg: 0 8px 24px rgba(0,0,0,.5);
+  }
+}
+
+/* ━━━━━ 重置 ━━━━━ */
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg); color: var(--text);
+  font: 14px/1.55 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; display: flex; flex-direction: column; overflow: hidden;
+}
+button, input, select { font-family: inherit; font-size: inherit; }
+button { cursor: pointer; border: none; transition: filter .15s; }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+input[type=text], input[type=number], select {
+  background: var(--panel); color: var(--text); border: 1px solid var(--line);
+  border-radius: 6px; padding: 5px 10px; height: 34px; outline: none;
+}
+input[type=text]:focus, input[type=number]:focus, select:focus { border-color: var(--accent); }
+.muted { color: var(--muted); }
+.hint { font-size: 12px; color: var(--muted); }
+.warn-text { color: var(--warn); }
+code, kbd {
+  font: 12px/1.4 Consolas, "Courier New", monospace;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px;
+}
+a { color: var(--accent); }
+.btn-primary {
+  background: var(--accent); color: #fff; border-radius: 6px; height: 36px;
+  padding: 0 18px; font-size: 13px; font-weight: 500; display: inline-flex;
+  align-items: center; justify-content: center; text-decoration: none; border: none;
+}
+.btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
+.btn-ghost {
+  background: transparent; color: var(--muted); border: 1px solid var(--line);
+  border-radius: 6px; padding: 0 12px; height: 34px; font-size: 13px;
+  display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
+}
+.btn-ghost:hover:not(:disabled) { color: var(--text); border-color: color-mix(in srgb, var(--text) 25%, transparent); }
+.btn-danger {
+  background: var(--danger); color: #fff; border-radius: 6px; height: 36px;
+  padding: 0 18px; font-size: 13px; font-weight: 500;
+}
+.btn-danger:hover { filter: brightness(1.08); }
+.btn-mini {
+  background: transparent; color: var(--muted); border: 1px solid var(--line);
+  border-radius: 4px; padding: 2px 8px; font-size: 12px; white-space: nowrap;
+}
+.btn-mini:hover:not(:disabled) { color: var(--text); border-color: color-mix(in srgb, var(--text) 30%, transparent); }
+
+/* ━━━━━ 顶栏（与 V2 同款） ━━━━━ */
+.topbar {
+  background: var(--nav-bg); color: var(--nav-text); height: 52px; flex-shrink: 0; z-index: 100;
+  display: flex; align-items: center; gap: 12px; padding: 0 16px;
+}
+.topbar-brand { display: flex; align-items: center; gap: 8px; color: var(--nav-text-active);
+  font-size: 15px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+.brand-logo { width: 24px; height: 24px; border-radius: 5px; flex-shrink: 0; }
+.topbar-version { font-size: 11px; color: var(--nav-text); border: 1px solid #3a4b60;
+  border-radius: 4px; padding: 1px 6px; }
+.topbar-title { flex: 1; text-align: center; font-size: 13px; color: var(--nav-text); }
+.topbar-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.topbar-actions .btn-ghost { color: var(--nav-text); border-color: #3a4b60; height: 30px; }
+.topbar-actions .btn-ghost:hover { color: var(--nav-text-active); }
+
+/* ━━━━━ 页面骨架 ━━━━━ */
+.page { flex: 1; overflow-y: auto; padding: 16px; }
+.layout {
+  display: grid; grid-template-columns: minmax(320px, 42%) 1fr;
+  gap: 16px; align-items: start; max-width: 1440px; margin: 0 auto;
+}
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; }
+}
+.card { background: var(--panel); border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px; }
+.pane-left { position: sticky; top: 0; }
+@media (max-width: 900px) { .pane-left { position: static; } }
+.pane-hd { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+.pane-hd b { font-size: 14px; }
+
+/* ━━━━━ 提示块 ━━━━━ */
+.notice {
+  max-width: 1440px; margin: 0 auto 12px; padding: 12px 14px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--panel); font-size: 13px;
+}
+.notice b { display: block; margin-bottom: 4px; }
+.notice p { margin: 4px 0 0; }
+.notice.danger { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
+.notice.warn { border-color: var(--warn); background: var(--warn-bg); }
+.notice.warn b { color: var(--warn); }
+.notice .steps { margin: 6px 0 0 18px; padding: 0; color: var(--text); }
+.notice .steps li { margin: 4px 0; }
+
+/* ━━━━━ 左：上传 / 预览 ━━━━━ */
+.drop {
+  border: 2px dashed var(--line); border-radius: 10px; background: var(--panel-2);
+  min-height: 300px; padding: 14px; display: flex; align-items: center; justify-content: center;
+  transition: border-color .15s, background .15s;
+}
+.drop.hover { border-color: var(--accent); background: var(--accent-soft); }
+.drop.disabled { opacity: .5; }
+.drop-empty { text-align: center; color: var(--muted); }
+.drop-icon { font-size: 34px; line-height: 1; margin-bottom: 10px; }
+.drop-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+.drop-sub { font-size: 12px; line-height: 1.8; }
+.preview-wrap { width: 100%; display: flex; align-items: center; justify-content: center; }
+.preview-img { max-width: 100%; max-height: 60vh; border-radius: 6px; box-shadow: var(--shadow); }
+@media (max-width: 900px) { .preview-img { max-height: 38vh; } }
+.pane-actions { display: flex; align-items: center; gap: 8px; padding-top: 10px; flex-wrap: wrap; }
+
+/* ━━━━━ 右：核对区 ━━━━━ */
+.char-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.field-label { font-size: 12px; color: var(--muted); flex-shrink: 0; }
+#char-select { min-width: 220px; max-width: 100%; }
+.state-empty, .state-loading {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 56px 18px; text-align: center; color: var(--muted); gap: 8px;
+}
+.state-icon { font-size: 32px; line-height: 1; }
+.spinner {
+  width: 30px; height: 30px; border: 3px solid var(--line); border-top-color: var(--accent);
+  border-radius: 50%; animation: spin .7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* 物品头 */
+.item-head { display: flex; gap: 12px; align-items: flex-start; padding: 14px 0 12px; border-bottom: 1px solid var(--line); }
+.item-icon {
+  width: 44px; height: 44px; border-radius: 6px; background: var(--panel-2); flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative;
+}
+.item-icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.item-icon-ph { font-size: 22px; color: var(--muted); }
+.item-main { flex: 1; min-width: 0; }
+.item-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.item-name { font-size: 16px; font-weight: 600; }
+.item-sub { font-size: 12px; color: var(--muted); margin-top: 3px; word-break: break-word; }
+.item-ops { flex-shrink: 0; }
+.tag {
+  display: inline-flex; align-items: center; font-size: 11px; line-height: 1.6;
+  border: 1px solid var(--line); color: var(--muted); border-radius: 4px; padding: 0 6px;
+  white-space: nowrap;
+}
+.tag.ok { color: var(--ok); border-color: var(--ok); }
+.tag.warn { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
+.tag.danger { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
+
+/* 改绑搜索 */
+.rebind-box { margin-top: 10px; position: relative; }
+.rebind-box input { width: 100%; }
+.rebind-actions { margin-top: 6px; }
+.item-results {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 60;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: var(--shadow-lg); max-height: 260px; overflow: auto; padding: 4px;
+}
+.item-opt {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+  width: 100%; text-align: left; background: none; border: none; border-radius: 6px;
+  padding: 7px 8px; color: var(--text);
+}
+.item-opt:hover { background: var(--accent-soft); color: var(--accent); }
+.opt-name { font-size: 13px; }
+.opt-meta { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.opt-loading { padding: 8px; font-size: 12px; color: var(--muted); }
+.cand-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.chip-label { font-size: 12px; color: var(--muted); }
+.chip {
+  background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent);
+  border-radius: 16px; padding: 2px 10px; font-size: 12px;
+}
+.chip-static { background: var(--panel-2); color: var(--muted); border-color: var(--line); }
+
+/* 警告 */
+.warn-box { margin-top: 10px; padding: 10px 12px; border-radius: 8px; font-size: 12px;
+  background: var(--warn-bg); border: 1px solid var(--warn); }
+.warn-box .warn-title { font-weight: 600; color: var(--warn); }
+.warn-box ul { margin: 4px 0 0 16px; padding: 0; }
+.warn-box.plus { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
+/* 核对表 */
+.rows-wrap { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; max-height: 54vh; overflow: auto; }
+.rows-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rows-table th {
+  position: sticky; top: 0; z-index: 2; background: var(--panel-2); text-align: left;
+  font-weight: 600; font-size: 12px; color: var(--muted); padding: 8px;
+  border-bottom: 1px solid var(--line); white-space: nowrap;
+}
+.rows-table td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.rows-table tr:last-child td { border-bottom: none; }
+.rows-table tr.row-skip td { background: var(--panel-2); color: var(--muted); }
+.rows-table tr.row-off td { opacity: .55; }
+.rows-table tr.row-needs-map td { background: var(--warn-bg); }
+.rows-table tr.row-err td { background: var(--danger-soft); }
+.cell-label { min-width: 118px; }
+.cell-loc { min-width: 112px; }
+.cell-status { min-width: 104px; }
+.cell-qty { min-width: 152px; white-space: nowrap; }
+.label-name { font-weight: 500; }
+.label-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.flags { margin-top: 4px; }
+.mini-tag {
+  display: inline-block; font-size: 10px; line-height: 1.7; border: 1px solid var(--line);
+  border-radius: 3px; padding: 0 4px; color: var(--muted); margin-right: 4px;
+}
+.loc-select { width: 108px; height: 30px; padding: 2px 6px; font-size: 12px; }
+.loc-fixed { font-size: 12px; }
+.map-warn { font-size: 11px; color: var(--warn); margin-top: 2px; }
+.st {
+  display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
+  border-radius: 50%; font-size: 12px; font-weight: 700; line-height: 1;
+}
+.st.fresh { color: var(--ok); border: 1px solid var(--ok); background: var(--panel); }
+.st.stale { color: #fff; background: var(--danger); border: 1px solid var(--danger); }
+.st.unknown { color: var(--muted); border: 1px solid var(--line); }
+.stale-note { font-size: 11px; color: var(--danger); margin-top: 3px; line-height: 1.35; }
+.qty-cell { display: flex; align-items: center; gap: 6px; }
+.qty-check { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+.qty-input { width: 84px; height: 30px; font-variant-numeric: tabular-nums; }
+.qty-input.plus:not(.filled) { border-color: var(--warn); background: var(--warn-bg); }
+.qty-hint { font-size: 11px; color: var(--warn); margin-top: 3px; }
+.ops { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+
+/* 写入方式 / 提交 */
+.mode-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { background: var(--panel); color: var(--muted); height: 32px; padding: 0 14px; font-size: 13px; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--accent); color: #fff; }
+.map-hint { margin-top: 8px; }
+.submit-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line);
+}
+.submit-actions { display: flex; gap: 8px; }
+
+/* 提交结果 */
+.ok-panel { text-align: center; padding: 26px 12px 12px; }
+.ok-icon {
+  width: 48px; height: 48px; margin: 0 auto 12px; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent);
+  display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 700;
+}
+.ok-title { font-size: 17px; font-weight: 600; }
+.ok-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.ok-stats { display: flex; justify-content: center; gap: 22px; margin: 18px 0 4px; flex-wrap: wrap; }
+.ok-num { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ok-label { font-size: 11px; color: var(--muted); }
+.note {
+  font-size: 12px; background: var(--panel-2); border-radius: 6px; padding: 8px 10px;
+  margin-top: 8px; text-align: left;
+}
+.ok-actions { display: flex; gap: 8px; justify-content: center; margin-top: 18px; flex-wrap: wrap; }
+
+/* 错误框 */
+.error-box {
+  margin: 10px 0; padding: 12px; border-radius: 8px;
+  background: var(--danger-soft); border: 1px solid var(--danger); font-size: 13px;
+}
+.error-box .err-title { font-weight: 600; color: var(--danger); }
+.error-box p { margin: 6px 0 0; }
+.error-box ul { margin: 6px 0 0 18px; padding: 0; }
+.error-box .err-actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ━━━━━ Toast ━━━━━ */
+.toast {
+  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+  background: var(--nav-bg); color: var(--nav-text-active); padding: 10px 20px;
+  border-radius: var(--radius); font-size: 13px; box-shadow: var(--shadow-lg);
+  pointer-events: none; opacity: 0; transition: opacity .2s; z-index: 999;
+  white-space: nowrap; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis;
+}
+.toast.show { opacity: 1; }
+.toast.warn { background: var(--warn); color: #fff; }
+
+/* ━━━━━ 确认弹层 ━━━━━ */
+.overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 900;
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.dialog {
+  background: var(--panel); border-radius: 10px; box-shadow: var(--shadow-lg);
+  width: 100%; max-width: 520px; overflow: hidden;
+}
+.dialog-hd { padding: 14px 18px; font-weight: 600; border-bottom: 1px solid var(--line); }
+.dialog-body { padding: 16px 18px; max-height: 52vh; overflow: auto; font-size: 13px; }
+.dialog-body p { margin: 0 0 8px; }
+.dialog-list { margin: 6px 0 10px 18px; padding: 0; }
+.dialog-list li { margin-bottom: 6px; }
+.dialog-actions {
+  display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px;
+  border-top: 1px solid var(--line);
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-brand">
+    <img class="brand-logo" src="/logo-dark.svg" width="24" height="24" alt="">
+    FF14 材料台账
+    <span class="topbar-version" id="top-version">v2</span>
+  </div>
+  <div class="topbar-title">截图录入</div>
+  <div class="topbar-actions">
+    <a class="btn-ghost" href="/">返回台账</a>
+  </div>
+</header>
+
+<div class="page">
+  <div class="notice danger" id="notice-local" hidden>
+    <b>该功能只允许在本机使用</b>
+    <p id="notice-local-text">当前页面不是从运行台账的这台电脑上打开的（或已开启手机访问）。请回到那台电脑上操作。</p>
+  </div>
+
+  <div class="notice warn" id="notice-ocr" hidden>
+    <b>本地 OCR 组件不可用</b>
+    <p id="ocr-message"></p>
+    <ol class="steps">
+      <li>请使用完整发布包：压缩包里的 <code>ocr/ff14-ocr-helper.exe</code> 已随附，解压后直接运行即可。</li>
+      <li>或手动把 <code>ff14-ocr-helper.exe</code> 放到程序目录的 <code>ocr</code> 文件夹里。</li>
+      <li>从网上下载的 exe 可能被 Windows 锁定：右键文件 → 属性 → 勾选「解除锁定」→ 确定；或执行 <code>Unblock-File .\ocr\ff14-ocr-helper.exe</code>。</li>
+      <li id="ocr-step-lang" hidden>还缺少简体中文 OCR 语言包：Windows 设置 → 时间和语言 → 语言和区域 → 中文（简体，中国）→ 语言选项 → 安装「光学字符识别」。</li>
+    </ol>
+  </div>
+
+  <div class="layout">
+    <section class="card pane-left">
+      <div class="pane-hd">
+        <b>原图</b>
+        <span class="hint" id="preview-name"></span>
+      </div>
+      <div class="drop" id="drop">
+        <div class="drop-empty" id="drop-empty">
+          <div class="drop-icon">🖼</div>
+          <div class="drop-title">粘贴 / 拖入 / 选择截图</div>
+          <div class="drop-sub">
+            在游戏里截好「查看持有情况」窗口后按 <kbd>Ctrl</kbd> + <kbd>V</kbd> 直接粘贴<br>
+            支持 PNG / JPEG / BMP，单张不超过 20MB
+          </div>
+        </div>
+        <div class="preview-wrap" id="preview-wrap" hidden>
+          <img class="preview-img" id="preview-img" alt="截图预览">
+        </div>
+      </div>
+      <div class="pane-actions">
+        <input type="file" id="file-input" accept="image/png,image/jpeg,image/bmp" hidden>
+        <button type="button" class="btn-primary" id="btn-choose">选择图片</button>
+        <button type="button" class="btn-ghost" id="btn-recognize" hidden>重新识别</button>
+        <span class="hint" id="preview-meta"></span>
+      </div>
+    </section>
+
+    <section class="card pane-right">
+      <div class="char-row">
+        <label class="field-label" for="char-select">角色</label>
+        <select id="char-select"></select>
+        <span class="hint" id="char-hint">正在读取角色…</span>
+      </div>
+
+      <div class="state-empty" id="idle">
+        <div class="state-icon">📄</div>
+        <div>上传截图后，这里会显示待核对的行</div>
+        <div class="hint">识别只在本机进行，截图不会发到网络上</div>
+      </div>
+
+      <div class="state-loading" id="busy" hidden>
+        <div class="spinner"></div>
+        <div id="busy-text">识别中…</div>
+        <div class="hint">首次识别要启动本地 OCR 组件，可能需要几秒</div>
+      </div>
+
+      <div class="error-box" id="error-box" hidden></div>
+
+      <div id="result" hidden>
+        <div id="review">
+          <div class="item-head">
+            <div class="item-icon" id="item-icon">
+              <span class="item-icon-ph" id="item-icon-ph">◈</span>
+              <img id="item-icon-img" alt="" hidden>
+            </div>
+            <div class="item-main">
+              <div class="item-line">
+                <span class="item-name" id="item-name">—</span>
+                <span class="tag" id="item-badge"></span>
+                <span class="tag" id="total-badge"></span>
+              </div>
+              <div class="item-sub" id="item-sub"></div>
+            </div>
+            <div class="item-ops">
+              <button type="button" class="btn-ghost" id="btn-rebind">搜索改绑</button>
+            </div>
+          </div>
+
+          <div class="rebind-box" id="rebind-box" hidden>
+            <input type="text" id="item-q" autocomplete="off"
+                   placeholder="搜索材料名或备注名，选中后改绑（下方已识别行会保留）">
+            <div class="item-results" id="item-results" hidden></div>
+            <div class="rebind-actions">
+              <button type="button" class="btn-mini" id="btn-restore-item" hidden>恢复识别名</button>
+            </div>
+          </div>
+
+          <div class="cand-row" id="cand-chips" hidden></div>
+
+          <div class="warn-box" id="warn-list" hidden></div>
+          <div class="warn-box plus" id="plus-note" hidden></div>
+
+          <div class="rows-wrap">
+            <table class="rows-table">
+              <thead>
+                <tr>
+                  <th>来源</th>
+                  <th>位置</th>
+                  <th>状态</th>
+                  <th>NQ 数量</th>
+                  <th id="th-hq">HQ 数量</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+
+          <div class="mode-row">
+            <span class="field-label">写入方式</span>
+            <div class="seg" id="mode-seg">
+              <button type="button" data-mode="set" class="on">改成（覆盖）</button>
+              <button type="button" data-mode="add">加上（累加）</button>
+            </div>
+            <span class="hint">改成＝用截图数量覆盖账本；加上＝把截图数量累加到现有库存</span>
+          </div>
+
+          <div class="map-hint hint" id="map-hint"></div>
+
+          <div class="submit-row">
+            <span class="hint" id="submit-summary"></span>
+            <div class="submit-actions">
+              <button type="button" class="btn-ghost" id="btn-save-map">仅保存映射</button>
+              <button type="button" class="btn-primary" id="btn-submit">提交入库</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="commit-result" hidden></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<div class="overlay" id="confirm-overlay" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="dialog-hd" id="confirm-title">确认</div>
+    <div class="dialog-body" id="confirm-body"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn-ghost" id="confirm-cancel">取消</button>
+      <button type="button" class="btn-danger" id="confirm-ok">确认</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  // ━━━━━ 配置 ━━━━━
+  // 空 = 同源相对路径：页面由后端伺服，端口漂移/手机访问自动适应
+  const CFG = { baseUrl: '' };
+  const MAX_UPLOAD = 20 * 1024 * 1024;
+  const ALLOWED_EXT = /\.(png|jpe?g|bmp)$/i;
+
+  // ━━━━━ 状态 ━━━━━
+  const S = {
+    csrf: '', local: true, version: '',
+    characters: [], characterId: '',
+    savedRetainers: [], slots: [],
+    file: null, previewUrl: '', fileMeta: '',
+    result: null, rows: [], item: null, originalItem: null, cand: [],
+    mode: 'set', requestId: '', lastPlan: null,
+    busy: false, blocked: false, done: false,
+    searchResults: [],
+  };
+
+  // ━━━━━ 工具 ━━━━━
+  const $ = id => document.getElementById(id);
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function fmtNum(n) {
+    if (n == null || n === '') return '—';
+    const v = Number(n);
+    return Number.isFinite(v) ? v.toLocaleString('zh-CN') : String(n);
+  }
+  let toastTimer = null;
+  function toast(msg, type) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast show' + (type ? ' ' + type : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove('show'); }, 2800);
+  }
+
+  // ━━━━━ API ━━━━━
+  async function api(path) {
+    const res = await fetch(CFG.baseUrl + path, { cache: 'no-store' });
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok) throw new Error((data && data.error) || ('请求失败（HTTP ' + res.status + '）'));
+    if (!data || data.ok === false) throw new Error((data && data.error) || '请求失败');
+    return data;
+  }
+
+  async function refreshCsrf() {
+    try {
+      const st = await api('/api/state');
+      S.csrf = st.csrf_token || '';
+    } catch (e) { /* 保持旧 token，让调用方报错 */ }
+  }
+
+  async function postJSON(url, body, retried) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (S.csrf) headers['X-CSRF-Token'] = S.csrf;
+    let res;
+    try {
+      res = await fetch(CFG.baseUrl + url, {
+        method: 'POST', headers: headers, body: JSON.stringify(body || {}), cache: 'no-store',
+      });
+    } catch (e) {
+      return { ok: false, offline: true, error: '无法连接台账服务，请确认程序仍在运行' };
+    }
+    if (res.status === 403 && !retried) { await refreshCsrf(); return postJSON(url, body, true); }
+    if (res.status === 413) {
+      return { ok: false, status: 413, error: '提交内容过大，服务端已拒绝（413）' };
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!data || typeof data !== 'object') {
+      return { ok: false, status: res.status, error: '服务端返回异常（HTTP ' + res.status + '）' };
+    }
+    data.httpStatus = res.status;
+    if (!res.ok && !data.error) data.error = '请求失败（HTTP ' + res.status + '）';
+    return data;
+  }
+
+  function mimeOf(file) {
+    const type = String(file.type || '').toLowerCase();
+    if (type === 'image/png' || type === 'image/jpeg' || type === 'image/bmp') return type;
+    const name = String(file.name || '');
+    if (/\.png$/i.test(name)) return 'image/png';
+    if (/\.(jpe?g)$/i.test(name)) return 'image/jpeg';
+    if (/\.bmp$/i.test(name)) return 'image/bmp';
+    return 'application/octet-stream';
+  }
+
+  async function postImage(file, cid, retried) {
+    const headers = { 'Content-Type': mimeOf(file) };
+    if (S.csrf) headers['X-CSRF-Token'] = S.csrf;
+    const qs = cid ? ('?character_id=' + encodeURIComponent(cid)) : '';
+    let res;
+    try {
+      res = await fetch(CFG.baseUrl + '/api/ocr/recognize' + qs, {
+        method: 'POST', headers: headers, body: file, cache: 'no-store',
+      });
+    } catch (e) {
+      return { ok: false, offline: true, error: '网络异常：无法连接台账服务' };
+    }
+    if (res.status === 403 && !retried) { await refreshCsrf(); return postImage(file, cid, true); }
+    if (res.status === 413) {
+      return { ok: false, status: 413, error: '截图超过 20MB 上限，请压缩后再试' };
+    }
+    if (res.status === 415) {
+      return { ok: false, status: 415, error: '请求格式不支持（需要 PNG / JPEG / BMP）' };
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!data || typeof data !== 'object') {
+      return { ok: false, status: res.status, error: '服务端返回异常（HTTP ' + res.status + '）' };
+    }
+    data.httpStatus = res.status;
+    if (!res.ok && !data.error) data.error = '请求失败（HTTP ' + res.status + '）';
+    return data;
+  }
+
+  // ━━━━━ 错误 / 忙状态 ━━━━━
+  function showErrorBox(html, retry) {
+    const box = $('error-box');
+    box.hidden = false;
+    box.innerHTML = html + '<div class="err-actions"></div>';
+    const actions = box.querySelector('.err-actions');
+    if (retry && retry.label) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-ghost';
+      btn.textContent = retry.label;
+      btn.addEventListener('click', function () { clearErrorBox(); retry.onClick(); });
+      actions.appendChild(btn);
+    }
+    if (!retry) actions.hidden = true;
+  }
+  function clearErrorBox() {
+    const box = $('error-box');
+    box.hidden = true;
+    box.innerHTML = '';
+  }
+  function setBusy(on, text) {
+    S.busy = !!on;
+    $('busy').hidden = !on;
+    if (on) {
+      $('busy-text').textContent = text || '处理中…';
+      $('idle').hidden = true;
+      if (!S.done) $('review').hidden = true;
+    } else if (S.done) {
+      $('idle').hidden = true;
+    } else if (S.result) {
+      $('idle').hidden = true;
+      $('review').hidden = false;
+      $('commit-result').hidden = true;
+    } else {
+      $('idle').hidden = false;
+    }
+    $('btn-choose').disabled = on || S.blocked;
+    $('btn-recognize').disabled = on || S.blocked || !S.file;
+    renderSummary();
+  }
+
+  // ━━━━━ 启动 ━━━━━
+  async function boot() {
+    bindStaticEvents();
+    let st = null;
+    try {
+      st = await api('/api/state');
+    } catch (e) {
+      showErrorBox('<div class="err-title">无法连接台账服务</div><p>' + esc(e.message) + '</p>');
+      setBlocked('offline');
+      $('char-hint').textContent = '无法连接服务';
+      return;
+    }
+    S.csrf = st.csrf_token || '';
+    S.local = st.local !== false;
+    S.version = st.version || '';
+    $('top-version').textContent = 'v' + S.version;
+
+    if (!S.local) {
+      $('notice-local').hidden = false;
+      setBlocked('nonlocal');
+    }
+
+    await loadCharacters();
+
+    if (S.local) {
+      await loadOcrStatus();
+    } else {
+      $('notice-ocr').hidden = true;
+    }
+    setBusy(false);
+  }
+
+  function setBlocked(reason) {
+    S.blocked = true;
+    S.blockReason = reason;
+    $('drop').classList.add('disabled');
+    $('btn-choose').disabled = true;
+    $('btn-recognize').disabled = true;
+    $('btn-submit').disabled = true;
+    $('btn-save-map').disabled = true;
+  }
+
+  async function loadCharacters() {
+    try {
+      const d = await api('/api/characters');
+      S.characters = d.characters || [];
+    } catch (e) {
+      S.characters = [];
+      if (!S.blocked) toast('读取角色失败：' + e.message, 'warn');
+    }
+    fillCharacterSelect();
+    renderSummary();
+  }
+
+  async function loadOcrStatus() {
+    let st = null;
+    try {
+      st = await api('/api/ocr/status');
+    } catch (e) {
+      showOcrNotice({ message: '无法获取本地 OCR 组件状态：' + e.message });
+      setBlocked('ocr');
+      return;
+    }
+    if (!st.available) {
+      showOcrNotice(st);
+      setBlocked('ocr');
+      return;
+    }
+    $('notice-ocr').hidden = true;
+  }
+
+  function showOcrNotice(st) {
+    $('notice-ocr').hidden = false;
+    $('ocr-message').textContent = st.message || '本地 OCR 组件不可用。';
+    // 组件本身没找到时不要再提语言包，免得误导排查方向
+    $('ocr-step-lang').hidden = !(st.helper_found && st.zh_hans_ready === false);
+    setBlocked('ocr');
+  }
+
+  function fillCharacterSelect() {
+    const sel = $('char-select');
+    const cur = S.characterId;
+    const opts = ['<option value="">（请选择角色）</option>'];
+    S.characters.forEach(function (c) {
+      const label = (c.account ? c.account + ' · ' : '') + c.name + (c.world ? '@' + c.world : '');
+      opts.push('<option value="' + esc(c.id) + '">' + esc(label) + '</option>');
+    });
+    sel.innerHTML = opts.join('');
+    sel.value = cur;
+    updateCharHint();
+  }
+
+  function updateCharHint() {
+    const el = $('char-hint');
+    el.className = 'hint';
+    if (!S.characters.length) {
+      el.textContent = '还没有角色，请先在台账里新建角色';
+      el.className = 'hint warn-text';
+      return;
+    }
+    if (!S.characterId) {
+      el.textContent = '未选择角色：可以先识别，选好角色才能提交';
+      el.className = 'hint warn-text';
+      return;
+    }
+    const c = S.characters.find(function (x) { return String(x.id) === String(S.characterId); });
+    el.textContent = c
+      ? '提交到：' + (c.account ? c.account + ' · ' : '') + c.name + (c.world ? '@' + c.world : '')
+      : '提交到：角色 #' + S.characterId;
+  }
+
+  async function onCharacterChange() {
+    S.characterId = $('char-select').value;
+    S.requestId = '';
+    S.lastPlan = null;
+    updateCharHint();
+    clearErrorBox();
+    if (!S.characterId) {
+      // 取消角色后「原库存」不再有意义，清零避免误导
+      if (S.result) {
+        S.rows.forEach(function (row) { row.curNq = 0; row.curHq = 0; row.curUnknown = false; });
+        renderRows();
+      }
+      renderSummary();
+      return;
+    }
+    if (S.blocked) { renderSummary(); return; }
+    await loadRetainers(S.characterId);
+    if (S.result) {
+      remapRows();
+      await refreshCurrentStock();
+      renderRows();
+    }
+    renderSummary();
+  }
+
+  async function loadRetainers(cid) {
+    try {
+      const d = await api('/api/ocr/retainers?character_id=' + encodeURIComponent(cid));
+      S.savedRetainers = d.retainers || [];
+      S.slots = d.slots || [];
+    } catch (e) {
+      S.savedRetainers = [];
+      toast('读取雇员绑定失败：' + e.message, 'warn');
+    }
+  }
+
+  // ━━━━━ 上传 ━━━━━
+  function acceptFile(file) {
+    if (!file || S.blocked) return;
+    if (S.busy) { toast('正在识别上一张，请稍候再换图', 'warn'); return; }
+    if (file.size > MAX_UPLOAD) {
+      toast('截图太大（' + (file.size / 1048576).toFixed(1) + 'MB），上限 20MB', 'warn');
+      return;
+    }
+    if (!/^image\//.test(file.type || '') && !ALLOWED_EXT.test(file.name || '')) {
+      toast('只支持 PNG / JPEG / BMP 截图', 'warn');
+      return;
+    }
+    if (file.type && !/^image\/(png|jpeg|bmp)$/.test(file.type)) {
+      toast('只支持 PNG / JPEG / BMP 截图', 'warn');
+      return;
+    }
+    S.file = file;
+    S.fileMeta = (file.name || '截图') + ' · ' + (file.size / 1024 / 1024).toFixed(2) + 'MB';
+    S.requestId = '';
+    S.lastPlan = null;
+    clearResultState();
+    setPreview(file);
+    recognize();
+  }
+
+  function setPreview(file) {
+    if (S.previewUrl) URL.revokeObjectURL(S.previewUrl);
+    S.previewUrl = URL.createObjectURL(file);
+    const img = $('preview-img');
+    img.hidden = false;
+    img.onload = function () {
+      $('preview-meta').textContent = img.naturalWidth + '×' + img.naturalHeight + ' · ' +
+        (file.size / 1024 / 1024).toFixed(2) + 'MB';
+    };
+    img.onerror = function () { $('preview-meta').textContent = '预览失败'; };
+    img.src = S.previewUrl;
+    $('drop-empty').hidden = true;
+    $('preview-wrap').hidden = false;
+    $('preview-name').textContent = file.name || '粘贴的截图';
+    $('btn-choose').textContent = '更换图片';
+    $('btn-recognize').hidden = false;
+    $('btn-recognize').disabled = S.blocked;
+  }
+
+  function clearResultState() {
+    S.result = null;
+    S.rows = [];
+    S.item = null;
+    S.originalItem = null;
+    S.cand = [];
+    S.done = false;
+    $('result').hidden = true;
+    $('commit-result').hidden = true;
+    $('commit-result').innerHTML = '';
+    $('review').hidden = false;
+    $('idle').hidden = false;
+    clearErrorBox();
+  }
+
+  async function recognize() {
+    if (!S.file || S.blocked) return;
+    if (S.busy) return;
+    clearErrorBox();
+    setBusy(true, '识别中…');
+    const res = await postImage(S.file, S.characterId);
+    if (res.offline || (!res.ok && res.httpStatus)) {
+      setBusy(false);
+      showErrorBox(
+        '<div class="err-title">识别失败</div><p>' + esc(res.error || '无法识别这张截图') + '</p>' +
+        '<p class="muted">截图没有被写入任何数据，可以重试。</p>',
+        { label: '重试识别', onClick: recognize }
+      );
+      toast('识别失败', 'warn');
+      return;
+    }
+    if (!res.ok) {
+      setBusy(false);
+      showErrorBox(
+        '<div class="err-title">识别失败</div><p>' + esc(res.error || '无法识别这张截图') + '</p>' +
+        '<p class="muted">请确认截图是游戏「查看持有情况」窗口，且清晰、完整。</p>',
+        { label: '重试识别', onClick: recognize }
+      );
+      toast('识别失败', 'warn');
+      return;
+    }
+    setBusy(false);
+    applyResult(res);
+  }
+
+  function applyResult(data) {
+    S.result = data;
+    S.item = Object.assign({}, data.item || {});
+    S.originalItem = Object.assign({}, data.item || {});
+    S.cand = (data.item && data.item.candidates) || [];
+    S.savedRetainers = data.saved_retainers || [];
+    S.slots = data.retainer_slots || [];
+    S.requestId = '';
+    S.lastPlan = null;
+    S.done = false;
+    S.rows = (data.rows || []).map(function (raw) {
+      return Object.assign({}, raw, {
+        loc: raw.location || '',
+        nqText: raw.plus_nq ? '' : (raw.nq == null ? '' : String(raw.nq)),
+        hqText: raw.plus_hq ? '' : (raw.hq == null ? '' : String(raw.hq)),
+        cNq: !!raw.default_checked_nq,
+        cHq: !!raw.default_checked_hq,
+        skipped: false,
+        curNq: Number(raw.current_nq) || 0,
+        curHq: Number(raw.current_hq) || 0,
+        curUnknown: false,
+      });
+    });
+    $('idle').hidden = true;
+    $('result').hidden = false;
+    $('review').hidden = false;
+    $('commit-result').hidden = true;
+    renderItemHead();
+    renderWarnings();
+    renderRows();
+    renderSummary();
+    if (!S.item.matched) {
+      openRebind();
+      toast('物品库没匹配上，请确认或改绑物品', 'warn');
+    } else if (!S.characterId) {
+      toast('识别完成：请先选择角色再提交');
+    } else {
+      toast('识别完成，共 ' + S.rows.length + ' 行');
+    }
+    const img = $('preview-img');
+    if (img.naturalWidth) {
+      $('preview-meta').textContent = img.naturalWidth + '×' + img.naturalHeight + ' · ' +
+        (S.file ? (S.file.size / 1024 / 1024).toFixed(2) + 'MB' : '') + ' · 识别完成';
+    }
+  }
+
+  // ━━━━━ 物品头 ━━━━━
+  function renderItemHead() {
+    const it = S.item || {};
+    const r = S.result || {};
+    const name = it.item_name || it.ocr_name || '（未识别物品）';
+    $('item-name').textContent = name;
+
+    const badge = $('item-badge');
+    if (!it.matched) {
+      badge.className = 'tag danger';
+      badge.textContent = '未匹配物品库';
+    } else if (it.match_type === 'alias') {
+      badge.className = 'tag';
+      badge.textContent = '按备注名匹配';
+    } else if (it.match_type === 'manual') {
+      badge.className = 'tag ok';
+      badge.textContent = '已手动改绑';
+    } else {
+      badge.className = 'tag ok';
+      badge.textContent = '精确匹配';
+    }
+
+    const img = $('item-icon-img');
+    const ph = $('item-icon-ph');
+    if (it.icon) {
+      ph.hidden = true;
+      img.hidden = false;
+      img.onerror = function () { img.hidden = true; ph.hidden = false; };
+      img.src = it.icon;
+      img.alt = name;
+    } else {
+      img.hidden = true;
+      img.removeAttribute('src');
+      ph.hidden = false;
+    }
+
+    const t = r.total || {};
+    const bits = [];
+    if (r.ocr_name && r.ocr_name !== name) bits.push('截图文字：' + r.ocr_name);
+    if (t.raw) bits.push('顶部总数：' + t.raw);
+    if (it.stack) bits.push('堆叠上限：' + it.stack);
+    if (r.duration_ms) bits.push((Number(r.duration_ms) / 1000).toFixed(1) + ' 秒识别');
+    $('item-sub').textContent = bits.join(' · ');
+
+    const map = {
+      ok: ['tag ok', '合计一致 ✓'],
+      mismatch: ['tag danger', '合计不一致'],
+      lower_bound_ok: ['tag warn', '含 999+，下界通过'],
+      lower_bound_fail: ['tag danger', '含 999+，下界矛盾'],
+      unknown: ['tag', '无法核对总数'],
+    };
+    const tb = map[r.total_check] || ['tag', '无法核对总数'];
+    $('total-badge').className = tb[0];
+    $('total-badge').textContent = tb[1];
+
+    $('btn-restore-item').hidden = !(S.originalItem && it.matched &&
+      (String(it.item_id) !== String(S.originalItem.item_id) || it.match_type === 'manual'));
+    renderCandidates();
+  }
+
+  function renderCandidates() {
+    const box = $('cand-chips');
+    const list = Array.isArray(S.cand) ? S.cand : [];
+    // 已经匹配到物品时不再显示候选，免得和当前物品重复
+    if (!list.length || (S.item && S.item.matched)) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = '<span class="chip-label">候选</span>' + list.slice(0, 6).map(function (it, idx) {
+      return '<button type="button" class="chip" data-cand="' + idx + '">' + esc(it.name) + '</button>';
+    }).join('');
+  }
+
+  function openRebind() {
+    $('rebind-box').hidden = false;
+    setTimeout(function () { $('item-q').focus(); }, 30);
+  }
+  function closeRebind() {
+    $('rebind-box').hidden = true;
+    $('item-results').hidden = true;
+  }
+
+  function applyItem(it) {
+    if (!S.result || !it) return;
+    const merged = Object.assign({}, S.item || {});
+    merged.item_id = Number(it.id || it.item_id || 0);
+    merged.item_name = it.name || it.item_name || merged.item_name || '';
+    merged.icon = it.icon || '';
+    merged.matched = true;
+    merged.match_type = 'manual';
+    if (typeof it.can_be_hq !== 'undefined') merged.can_hq = it.can_be_hq;
+    if (typeof it.stack !== 'undefined') merged.stack = Number(it.stack) || 0;
+    S.item = merged;
+    markEdited();
+    renderItemHead();
+    $('item-results').hidden = true;
+    $('item-q').value = '';
+    toast('已改绑为「' + (S.item.item_name || '') + '」');
+    refreshCurrentStock().then(function () { renderRows(); renderSummary(); });
+  }
+
+  // ━━━━━ 警告 / 999+ 提示 ━━━━━
+  function renderWarnings() {
+    const r = S.result || {};
+    const list = (r.warnings || []).slice();
+    if (r.fixed_rows_complete === false) {
+      list.push('固定仓位行没有全部识别出来，可能存在漏截，请对照原图核对');
+    }
+    const box = $('warn-list');
+    if (!list.length) {
+      box.hidden = true;
+      box.innerHTML = '';
+    } else {
+      box.hidden = false;
+      box.innerHTML = '<div class="warn-title">⚠ 请留意</div><ul>' +
+        list.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul>';
+    }
+
+    const plusRows = S.rows.filter(function (row) { return row.plus_nq || row.plus_hq; });
+    const note = $('plus-note');
+    if (!plusRows.length) {
+      note.hidden = true;
+      note.innerHTML = '';
+      return;
+    }
+    note.hidden = false;
+    note.innerHTML = '有 <b>' + plusRows.length + '</b> 处识别为 <b>999+</b>：数字需要你在游戏里悬停确认后填进来，' +
+      '不填就不能提交；不想记录可以点那一行的「跳过该行」。';
+  }
+
+  // ━━━━━ 核对表 ━━━━━
+  function statusHtml(row) {
+    if (row.status === 'fresh') {
+      const icon = row.status_detail === 'fresh_check' ? '✓' : '♦';
+      return '<span class="st fresh" title="当前实时情报">' + icon + '</span>';
+    }
+    if (row.status === 'stale') {
+      return '<span class="st stale" title="旧情报：本地缓存，可能不是当前数量">?</span>' +
+        '<div class="stale-note">旧情报，请游戏内确认</div>';
+    }
+    return '<span class="st unknown" title="状态未知">?</span>';
+  }
+
+  function labelSubHtml(row) {
+    const bits = [];
+    if (row.row_kind === 'retainer') {
+      const src = {
+        saved: '已保存绑定',
+        auto_order: '按投影台顺序预填',
+        unmapped: '待绑定',
+        manual: '手动指定',
+      }[row.mapping_source];
+      if (src) bits.push('<span class="mini-tag">' + src + '</span>');
+      if (!row.loc) bits.push('<span class="warn-text">未绑定槽位</span>');
+    }
+    if (row.raw_label && row.raw_label !== row.label) bits.push('原文 ' + esc(row.raw_label));
+    if (row.supported && row.loc) {
+      if (row.curUnknown) {
+        bits.push('原库存 ?');
+      } else {
+        let s = '原 ' + fmtNum(row.curNq || 0);
+        if (row.has_hq_col) s += ' / HQ ' + fmtNum(row.curHq || 0);
+        bits.push(s);
+      }
+    }
+    if (!row.qty_ok && row.raw_qty) {
+      bits.push('<span class="warn-text">数量识别异常：' + esc(row.raw_qty) + '</span>');
+    }
+    return bits.join(' · ') || '&nbsp;';
+  }
+
+  function locCellHtml(row, i) {
+    if (!row.supported) return '<span class="muted">—</span>';
+    if (row.row_kind === 'fixed') {
+      return '<span class="loc-fixed">' + esc(row.loc || row.label) + '</span>';
+    }
+    const slots = (S.slots && S.slots.length) ? S.slots : defaultSlots();
+    let opts = '<option value="">未绑定</option>';
+    opts += '<optgroup label="角色仓库"><option value="背包"' + (row.loc === '背包' ? ' selected' : '') + '>背包</option>' +
+      '<option value="鞍囊"' + (row.loc === '鞍囊' ? ' selected' : '') + '>鞍囊</option></optgroup>';
+    opts += '<optgroup label="雇员">' + slots.map(function (s) {
+      return '<option value="' + esc(s) + '"' + (row.loc === s ? ' selected' : '') + '>' + esc(s) + '</option>';
+    }).join('') + '</optgroup>';
+    return '<select class="loc-select" data-i="' + i + '"' + (row.skipped ? ' disabled' : '') +
+      ' aria-label="选择位置">' + opts + '</select>';
+  }
+
+  function defaultSlots() {
+    const out = [];
+    for (let i = 1; i <= 10; i++) out.push('雇员' + i);
+    return out;
+  }
+
+  function qtyCellHtml(row, i, key, dis) {
+    if (!row.supported) {
+      // 不支持的固定仓位只在 NQ 列显示截图里的原数字（避免两列重复显示）
+      if (key === 'hq') return '<span class="muted">—</span>';
+      return '<span class="muted" title="截图里的数字，不会入账">' + esc(row.raw_qty || '—') + '</span>';
+    }
+    if (key === 'hq' && !row.has_hq_col) {
+      return '<span class="muted" title="这行没有 HQ 列">—</span>';
+    }
+    const isPlus = key === 'nq' ? row.plus_nq : row.plus_hq;
+    const val = key === 'nq' ? row.nqText : row.hqText;
+    const checked = key === 'nq' ? row.cNq : row.cHq;
+    const label = key === 'hq' ? 'HQ' : 'NQ';
+    const hint = isPlus
+      ? '<div class="qty-hint"' + (val === '' ? '' : ' hidden') + '>999+ 请悬停补填</div>'
+      : '';
+    return '<div class="qty-cell">' +
+      '<input type="checkbox" class="qty-check" data-i="' + i + '" data-k="' + key + '"' +
+      (checked ? ' checked' : '') + dis + ' aria-label="勾选录入 ' + label + '">' +
+      '<input type="number" class="qty-input' + (isPlus ? ' plus' : '') + (val !== '' ? ' filled' : '') +
+      '" min="0" step="1" inputmode="numeric" data-i="' + i + '" data-k="' + key + '" value="' +
+      esc(val) + '" placeholder="' + (isPlus ? '999+' : '0') + '"' + dis +
+      ' aria-label="' + label + ' 数量">' +
+      '</div>' + hint;
+  }
+
+  function opsHtml(row, i) {
+    if (!row.supported) {
+      return '<span class="muted">不入账</span>';
+    }
+    const bits = [];
+    if (row.tooltip_nq != null && !row.skipped) {
+      bits.push('<button type="button" class="btn-mini" data-act="fill" data-i="' + i + '">用悬停值 ' +
+        fmtNum(row.tooltip_nq) + '</button>');
+    }
+    bits.push('<button type="button" class="btn-mini" data-act="skip" data-i="' + i + '">' +
+      (row.skipped ? '恢复该行' : '跳过该行') + '</button>');
+    return '<div class="ops">' + bits.join('') + '</div>';
+  }
+
+  function rowHtml(row, i, showHq) {
+    const skipRow = !row.supported;
+    const dis = (skipRow || row.skipped) ? ' disabled' : '';
+    const cls = ['row'];
+    if (skipRow) cls.push('row-skip');
+    if (row.skipped) cls.push('row-off');
+    if (row.status === 'stale') cls.push('row-stale');
+    if (!skipRow && row.row_kind === 'retainer' && !row.loc) cls.push('row-needs-map');
+
+    const label = row.label || row.raw_label || '?';
+    // 状态与映射已经各有一处提示，这里不再重复「旧情报 / 雇员待绑定」
+    const flags = (row.flags || []).filter(function (f) {
+      return f !== '旧情报' && f !== '雇员待绑定';
+    }).map(function (f) {
+      return '<span class="mini-tag">' + esc(f) + '</span>';
+    }).join('');
+
+    return '<tr class="' + cls.join(' ') + '">' +
+      '<td class="cell-label"><div class="label-name">' + esc(label) + '</div>' +
+        '<div class="label-sub">' + labelSubHtml(row) + '</div>' +
+        (flags ? '<div class="flags">' + flags + '</div>' : '') + '</td>' +
+      '<td class="cell-loc">' + locCellHtml(row, i) + '</td>' +
+      '<td class="cell-status">' + statusHtml(row) + '</td>' +
+      '<td class="cell-qty">' + qtyCellHtml(row, i, 'nq', dis) + '</td>' +
+      (showHq ? '<td class="cell-qty">' + qtyCellHtml(row, i, 'hq', dis) + '</td>' : '') +
+      '<td class="cell-ops">' + opsHtml(row, i) + '</td>' +
+      '</tr>';
+  }
+
+  function renderRows() {
+    const showHq = !!(S.result && S.result.has_hq_col);
+    $('th-hq').hidden = !showHq;
+    if (!S.rows.length) {
+      $('rows').innerHTML = '<tr><td colspan="' + (showHq ? 6 : 5) +
+        '" class="muted" style="padding:18px;text-align:center">没有识别到可核对的行</td></tr>';
+      return;
+    }
+    $('rows').innerHTML = S.rows.map(function (row, i) {
+      return rowHtml(row, i, showHq);
+    }).join('');
+  }
+
+  function updateRowDom(i) {
+    const tbody = $('rows');
+    const tr = tbody.children[i];
+    if (!tr) return;
+    tr.outerHTML = rowHtml(S.rows[i], i, !!(S.result && S.result.has_hq_col));
+  }
+
+  // ━━━━━ 当前库存 ━━━━━
+  // 最多 4 个并发，避免一次性打出几十个请求把本机服务挤住
+  async function refreshCurrentStock(onlyRows) {
+    const rows = (onlyRows && onlyRows.length) ? onlyRows.slice() : S.rows.slice();
+    const it = S.item || {};
+    const name = (it.item_name || it.ocr_name || '').trim();
+    if (!S.characterId || !name) {
+      rows.forEach(function (row) { row.curNq = 0; row.curHq = 0; row.curUnknown = false; });
+      return;
+    }
+    const seq = (S.stockSeq || 0) + 1;
+    S.stockSeq = seq;
+    const queue = rows.filter(function (row) { return row.supported; });
+    async function worker() {
+      while (queue.length) {
+        const row = queue.shift();
+        if (!row.loc) { row.curNq = 0; row.curHq = 0; row.curUnknown = false; continue; }
+        try {
+          const base = '/api/stock/lookup?character_id=' + encodeURIComponent(S.characterId) +
+            '&location=' + encodeURIComponent(row.loc) +
+            '&item_name=' + encodeURIComponent(name);
+          const d0 = await api(base + '&hq=0');
+          if (seq !== S.stockSeq) return;
+          row.curNq = Number(d0.qty) || 0;
+          if (row.has_hq_col) {
+            const d1 = await api(base + '&hq=1');
+            if (seq !== S.stockSeq) return;
+            row.curHq = Number(d1.qty) || 0;
+          } else {
+            row.curHq = 0;
+          }
+          row.curUnknown = false;
+        } catch (e) {
+          if (seq === S.stockSeq) row.curUnknown = true;
+        }
+      }
+    }
+    const workers = [];
+    for (let i = 0; i < 4; i++) workers.push(worker());
+    await Promise.all(workers);
+  }
+
+  // ━━━━━ 雇员映射 ━━━━━
+  function retainerRows() {
+    return S.rows.filter(function (row) { return row.row_kind === 'retainer'; });
+  }
+
+  function remapRows() {
+    const saved = {};
+    (S.savedRetainers || []).forEach(function (r) {
+      const loc = String(r.location || '');
+      if (r.game_name && /^雇员\d+$/.test(loc)) saved[r.game_name] = loc;
+    });
+    const taken = new Map();
+    // 1) 已保存的绑定优先
+    retainerRows().forEach(function (row) {
+      const slot = saved[row.label];
+      if (!slot || taken.has(slot)) return;
+      row.loc = slot;
+      row.mapping_source = 'saved';
+      row.needs_mapping = false;
+      taken.set(slot, row.label);
+    });
+    // 2) 剩下的保留原有槽位（首次按顺序预填），冲突或缺失则标黄待选
+    retainerRows().forEach(function (row) {
+      if (taken.get(row.loc) === row.label) return;
+      if (row.loc && !taken.has(row.loc)) {
+        taken.set(row.loc, row.label);
+        row.needs_mapping = false;
+        return;
+      }
+      row.loc = '';
+      row.mapping_source = 'unmapped';
+      row.needs_mapping = true;
+    });
+  }
+
+  function buildMappings(strict) {
+    // strict = 提交时用：同槽位冲突直接报错；非 strict = 仅保存映射时返回空
+    const maps = [];
+    const seen = {};
+    const dup = [];
+    retainerRows().forEach(function (row) {
+      const loc = row.loc || '';
+      if (!/^雇员\d+$/.test(loc)) return;
+      if (seen[loc]) {
+        dup.push('「' + seen[loc] + '」和「' + row.label + '」都指向 ' + loc);
+        return;
+      }
+      seen[loc] = row.label;
+      maps.push({ game_name: row.label, location: loc });
+    });
+    return { maps: maps, dup: dup };
+  }
+
+  // ━━━━━ 汇总 / 提交前校验 ━━━━━
+  function countChecked() {
+    let n = 0;
+    S.rows.forEach(function (row) {
+      if (!row.supported || row.skipped) return;
+      if (row.cNq) n++;
+      if (row.cHq && row.has_hq_col) n++;
+    });
+    return n;
+  }
+
+  function renderSummary() {
+    const cells = countChecked();
+    const modeText = S.mode === 'set' ? '改成（覆盖）' : '加上（累加）';
+    const sum = $('submit-summary');
+    if (!cells) {
+      sum.textContent = '还没有勾选任何行';
+    } else {
+      sum.textContent = '已勾选 ' + cells + ' 个位置 · 写入方式：' + modeText;
+    }
+    const disabled = !cells || !S.characterId || S.busy || S.blocked;
+    $('btn-submit').disabled = disabled;
+    $('btn-save-map').disabled = !S.characterId || S.busy || S.blocked;
+    renderMapHint();
+  }
+
+  function renderMapHint() {
+    const el = $('map-hint');
+    const saved = (S.savedRetainers || []).length;
+    const rows = retainerRows();
+    const unbound = rows.filter(function (r) { return !r.loc; }).length;
+    const bits = [];
+    if (saved) bits.push('已保存 ' + saved + ' 条雇员绑定');
+    if (rows.length) bits.push('截图里有 ' + rows.length + ' 个雇员位');
+    if (unbound) bits.push('<span class="warn-text">' + unbound + ' 个还没绑定槽位</span>');
+    bits.push('绑定关系会随提交一起保存，下次同角色自动套用');
+    el.innerHTML = bits.join(' · ');
+  }
+
+  function planCommit() {
+    const errors = [];
+    const items = [];
+    const zeroPrompts = [];
+    const used = {};
+
+    if (!S.characterId) {
+      errors.push({ msg: '请先选择角色，再提交入库', el: null });
+    }
+    if (!S.item) {
+      errors.push({ msg: '还没有可提交的物品', el: null });
+      return { errors: errors, items: items, zeroPrompts: zeroPrompts, mappings: [] };
+    }
+    const itemName = (S.item.item_name || '').trim();
+    if (!itemName) errors.push({ msg: '物品名是空的，请先搜索改绑正确物品', el: null });
+
+    const mapInfo = buildMappings(true);
+    mapInfo.dup.forEach(function (d) {
+      errors.push({ msg: '两个雇员绑到了同一个槽位：' + d + '，请先改掉一个', el: null });
+    });
+
+    S.rows.forEach(function (row, i) {
+      if (row.skipped) return;
+      if (!row.supported) return;
+      const loc = row.loc || '';
+      if (!loc) {
+        if (row.cNq || (row.cHq && row.has_hq_col)) {
+          errors.push({ msg: '「' + (row.label || '?') + '」还没选择位置（雇员槽位），请先在下拉里选好', el: null });
+        }
+        return;
+      }
+      [0, 1].forEach(function (hq) {
+        if (hq === 1 && !row.has_hq_col) return;
+        const checked = hq === 1 ? row.cHq : row.cNq;
+        if (!checked) return;
+        const raw = String((hq === 1 ? row.hqText : row.nqText) || '').trim();
+        const label = (row.label || '?') + (hq === 1 ? '（HQ）' : '');
+        if (raw === '') {
+          errors.push({
+            msg: '「' + label + '」数量是空的' + (row.plus_nq || row.plus_hq ? '（999+ 请补填精确数量，或跳过该行）' : '，请填写'),
+            i: i,
+          });
+          return;
+        }
+        if (!/^\d+$/.test(raw)) {
+          errors.push({ msg: '「' + label + '」数量只能是整数', i: i });
+          return;
+        }
+        const qty = Number(raw);
+        if (!Number.isSafeInteger(qty) || qty < 0) {
+          errors.push({ msg: '「' + label + '」数量不合法', i: i });
+          return;
+        }
+        const cell = loc + '|' + hq;
+        if (used[cell]) {
+          errors.push({ msg: '位置「' + loc + '」' + (hq === 1 ? 'HQ' : 'NQ') + ' 重复勾选了，请只留一行', i: i });
+          return;
+        }
+        used[cell] = true;
+        const cur = hq === 1 ? row.curHq : row.curNq;
+        const entry = { location: loc, hq: hq, mode: S.mode, qty: qty, confirm_zero: false };
+        if (S.mode === 'set' && qty === 0) {
+          entry.confirm_zero = true;
+          if (row.curUnknown || Number(cur) > 0) {
+            zeroPrompts.push({ row: row, hq: hq, cur: Number(cur) || 0, unknown: !!row.curUnknown });
+          }
+        }
+        items.push(entry);
+      });
+    });
+
+    if (!items.length && !errors.length) {
+      errors.push({ msg: '没有勾选任何需要写入的行', el: null });
+    }
+    return { errors: errors, items: items, zeroPrompts: zeroPrompts, mappings: mapInfo.maps };
+  }
+
+  function showPlanErrors(errors) {
+    const html = '<div class="err-title">请先处理以下问题</div><ul>' +
+      errors.map(function (e) { return '<li>' + esc(e.msg) + '</li>'; }).join('') + '</ul>';
+    showErrorBox(html);
+    const first = errors.find(function (e) { return e.i != null; });
+    if (first) {
+      const tr = $('rows').children[first.i];
+      if (tr) {
+        tr.classList.add('row-err');
+        tr.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        setTimeout(function () { tr.classList.remove('row-err'); }, 2600);
+        const inp = tr.querySelector('.qty-input');
+        if (inp && !inp.disabled) inp.focus();
+      }
+    }
+    toast('还有 ' + errors.length + ' 处需要处理', 'warn');
+  }
+
+  // ━━━━━ 确认弹层 ━━━━━
+  let confirmCallback = null;
+  function openConfirm(opts) {
+    confirmCallback = opts.onOk || null;
+    $('confirm-title').textContent = opts.title || '确认';
+    $('confirm-body').innerHTML = opts.html || '';
+    $('confirm-ok').textContent = opts.okText || '确认';
+    $('confirm-overlay').hidden = false;
+  }
+  function closeConfirm() {
+    $('confirm-overlay').hidden = true;
+    $('confirm-body').innerHTML = '';
+    confirmCallback = null;
+  }
+
+  function openZeroConfirm(plan) {
+    const list = plan.zeroPrompts.map(function (z) {
+      const loc = z.row.loc || '?';
+      const cur = z.unknown ? '原库存未知' : '原库存 ' + fmtNum(z.cur);
+      return '<li>「' + esc(z.row.label || '?') + '」→ ' + esc(loc) + ' ' +
+        (z.hq === 1 ? 'HQ' : 'NQ') + '：' + cur + ' → <b>0</b></li>';
+    }).join('');
+    openConfirm({
+      title: '确认清零',
+      html: '<p>下面这些位置会被改成 <b>0</b>，账本里原有的库存会被清空（同时写一条清零流水）：</p>' +
+        '<ul class="dialog-list">' + list + '</ul>' +
+        '<p class="muted">确认后立即提交，无法用「撤销」撤回单行，但可以用快照恢复。</p>',
+      okText: '确认清零并提交',
+      onOk: function () { submitPlan(plan); },
+    });
+  }
+
+  // ━━━━━ 提交 ━━━━━
+  function newRequestId() {
+    try {
+      if (window.crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    } catch (e) { /* 忽略，走兜底 */ }
+    return 'ocr-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  }
+  function ensureRequestId() {
+    if (!S.requestId) S.requestId = newRequestId();
+    return S.requestId;
+  }
+  function markEdited() {
+    // 值一改就换新的请求号，并作废上一次失败的重试计划（避免服务端返回旧的幂等结果）
+    S.requestId = '';
+    S.lastPlan = null;
+  }
+
+  function onSubmit() {
+    if (S.busy || S.blocked) return;
+    clearErrorBox();
+    const plan = planCommit();
+    if (plan.errors.length) { showPlanErrors(plan.errors); return; }
+    if (plan.zeroPrompts.length) { openZeroConfirm(plan); return; }
+    submitPlan(plan);
+  }
+
+  async function submitPlan(plan) {
+    if (S.busy || !S.item) return;
+    setBusy(true, '提交中…');
+    clearErrorBox();
+    const body = {
+      request_id: ensureRequestId(),
+      character_id: Number(S.characterId),
+      item_name: (S.item.item_name || '').trim(),
+      retainer_mappings: plan.mappings,
+      items: plan.items,
+    };
+    if (S.item.item_id) body.item_id = Number(S.item.item_id);
+
+    const res = await postJSON('/api/ocr/commit', body);
+    setBusy(false);
+
+    if (res.offline) {
+      S.lastPlan = plan;
+      const failedPlan = plan;
+      showErrorBox(
+        '<div class="err-title">网络异常，提交可能没有成功</div>' +
+        '<p>' + esc(res.error || '无法连接台账服务') + '</p>' +
+        '<p class="muted">点「重试提交」会沿用同一个请求号重试，服务端不会重复入账。</p>',
+        {
+          label: '重试提交',
+          onClick: function () {
+            if (S.lastPlan !== failedPlan) { toast('内容已修改，请重新点「提交入库」', 'warn'); return; }
+            submitPlan(failedPlan);
+          },
+        }
+      );
+      toast('网络异常，可重试提交', 'warn');
+      return;
+    }
+
+    if (!res.ok) {
+      let extra = '';
+      if (res.hint === 'pick' && Array.isArray(res.suggestions) && res.suggestions.length) {
+        extra = '<p>候选物品：</p><p>' + res.suggestions.map(function (s) {
+          return '<span class="chip chip-static">' + esc(s) + '</span>';
+        }).join(' ') + '</p><p class="muted">请在上方「搜索改绑」里选对物品后重新提交。</p>';
+      }
+      showErrorBox(
+        '<div class="err-title">提交失败</div><p>' + esc(res.error || '服务端拒绝了这次提交') + '</p>' + extra
+      );
+      toast('提交失败：' + (res.error || '未知错误'), 'warn');
+      return;
+    }
+
+    S.requestId = '';
+    S.lastPlan = null;
+    renderCommitResult(res);
+  }
+
+  function renderCommitResult(res) {
+    S.done = true;
+    $('review').hidden = true;
+    $('error-box').hidden = true;
+    const box = $('commit-result');
+    box.hidden = false;
+    const name = res.item_name || (S.item && S.item.item_name) || '';
+    // 契约里 commit 的 character 是「名字@世界」字符串，识别接口才是对象；两种都兼容
+    const ch = typeof res.character === 'string'
+      ? res.character
+      : (res.character
+        ? ((res.character.name || '') + (res.character.world ? '@' + res.character.world : ''))
+        : '');
+    const submitted = Array.isArray(res.results)
+      ? res.results.length
+      : ((res.applied || 0) + (res.cleared || 0) + (res.unchanged_count || 0));
+    const stats = [
+      ['应用到账本', res.applied || 0],
+      ['清零', res.cleared || 0],
+      ['无变化', res.unchanged_count || 0],
+      ['本次提交', submitted],
+      ['提交后总数', res.total || 0],
+    ];
+    let notes = '';
+    if (res.deduplicated) {
+      notes += '<div class="note">🔁 这是重复提交：该请求号此前已经处理过，本次没有重复入账（幂等保护）。</div>';
+    }
+    if (res.unchanged) {
+      notes += '<div class="note">这次勾选的数量和账本完全一致，没有产生改动，也没有打快照。</div>';
+    }
+    if (res.retainers_saved) {
+      notes += '<div class="note">已同时保存 ' + res.retainers_saved + ' 条雇员绑定。</div>';
+    }
+    if (Array.isArray(res.unbound_previous) && res.unbound_previous.length) {
+      notes += '<div class="note">这些旧绑定已被解绑：' + res.unbound_previous.map(esc).join('、') + '</div>';
+    }
+    box.innerHTML = '<div class="ok-panel">' +
+      '<div class="ok-icon">✓</div>' +
+      '<div class="ok-title">已写入账本</div>' +
+      '<div class="ok-sub">' + esc(name) + (ch ? ' · ' + esc(ch) : '') + '</div>' +
+      '<div class="ok-stats">' + stats.map(function (s) {
+        return '<div class="ok-stat"><div class="ok-num">' + fmtNum(s[1]) + '</div>' +
+          '<div class="ok-label">' + s[0] + '</div></div>';
+      }).join('') + '</div>' +
+      notes +
+      '<div class="ok-actions">' +
+        '<a class="btn-primary" href="/">返回台账</a>' +
+        '<button type="button" class="btn-ghost" id="btn-next">继续录下一张</button>' +
+      '</div></div>';
+    const next = $('btn-next');
+    if (next) next.addEventListener('click', resetForNext);
+    toast(res.deduplicated ? '重复提交，已忽略（未重复入账）' : '已写入 ' + (res.applied || 0) + ' 处');
+  }
+
+  async function saveMappingsOnly() {
+    if (!S.characterId) { toast('请先选择角色', 'warn'); return; }
+    if (S.busy || S.blocked) return;
+    const info = buildMappings();
+    if (info.dup.length) { toast('槽位冲突：' + info.dup[0], 'warn'); return; }
+    if (!info.maps.length) { toast('没有可保存的雇员绑定', 'warn'); return; }
+    setBusy(true, '保存雇员绑定…');
+    const res = await postJSON('/api/ocr/retainers', {
+      character_id: Number(S.characterId),
+      mappings: info.maps,
+      replace: false,
+    });
+    setBusy(false);
+    if (!res.ok) {
+      showErrorBox('<div class="err-title">保存雇员绑定失败</div><p>' + esc(res.error || '服务端拒绝了这次保存') + '</p>');
+      toast('保存失败', 'warn');
+      return;
+    }
+    S.savedRetainers = res.retainers || [];
+    renderMapHint();
+    toast('已保存 ' + info.maps.length + ' 条雇员绑定');
+  }
+
+  // ━━━━━ 重置 ━━━━━
+  function resetForNext() {
+    if (S.previewUrl) URL.revokeObjectURL(S.previewUrl);
+    S.previewUrl = '';
+    S.file = null;
+    S.fileMeta = '';
+    S.result = null;
+    S.rows = [];
+    S.item = null;
+    S.originalItem = null;
+    S.cand = [];
+    S.requestId = '';
+    S.lastPlan = null;
+    S.done = false;
+    $('preview-img').removeAttribute('src');
+    $('preview-wrap').hidden = true;
+    $('drop-empty').hidden = false;
+    $('preview-name').textContent = '';
+    $('preview-meta').textContent = '';
+    $('file-input').value = '';
+    $('btn-choose').textContent = '选择图片';
+    $('btn-recognize').hidden = true;
+    $('btn-recognize').disabled = true;
+    $('result').hidden = true;
+    $('idle').hidden = false;
+    $('review').hidden = false;
+    $('commit-result').hidden = true;
+    $('commit-result').innerHTML = '';
+    $('warn-list').hidden = true;
+    $('plus-note').hidden = true;
+    $('cand-chips').hidden = true;
+    closeRebind();
+    clearErrorBox();
+    renderSummary();
+    toast('可以继续粘贴或拖入下一张截图');
+  }
+
+  // ━━━━━ 事件绑定 ━━━━━
+  function bindStaticEvents() {
+    // 选文件
+    $('btn-choose').addEventListener('click', function () {
+      if (S.blocked) return;
+      $('file-input').click();
+    });
+    $('file-input').addEventListener('change', function (e) {
+      const files = e.target.files;
+      if (files && files.length) acceptFile(files[0]);
+      e.target.value = '';
+    });
+    $('btn-recognize').addEventListener('click', recognize);
+
+    // 拖拽
+    const drop = $('drop');
+    ['dragenter', 'dragover'].forEach(function (ev) {
+      drop.addEventListener(ev, function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!S.blocked) drop.classList.add('hover');
+      });
+    });
+    ['dragleave', 'dragend'].forEach(function (ev) {
+      drop.addEventListener(ev, function (e) {
+        e.preventDefault();
+        drop.classList.remove('hover');
+      });
+    });
+    drop.addEventListener('drop', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      drop.classList.remove('hover');
+      if (S.blocked) return;
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      let file = null;
+      if (dt.files && dt.files.length) file = dt.files[0];
+      if (!file && dt.items) {
+        for (let i = 0; i < dt.items.length; i++) {
+          const item = dt.items[i];
+          if (item.kind === 'file' && /^image\//.test(item.type || '')) {
+            file = item.getAsFile();
+            break;
+          }
+        }
+      }
+      if (file) acceptFile(file);
+    });
+    drop.addEventListener('click', function () {
+      if (S.blocked) return;
+      if (!S.file) $('file-input').click();
+    });
+
+    // Ctrl+V 粘贴
+    document.addEventListener('paste', function (e) {
+      if (S.blocked || S.busy) return;
+      const cd = e.clipboardData;
+      if (!cd) return;
+      let file = null;
+      const files = cd.files;
+      if (files && files.length) {
+        const list = Array.prototype.slice.call(files).filter(function (f) {
+          return /^image\//.test(f.type || '') || ALLOWED_EXT.test(f.name || '');
+        });
+        file = list.find(function (f) { return f.type === 'image/png'; }) || list[0] || null;
+      }
+      if (!file && cd.items) {
+        for (let i = 0; i < cd.items.length; i++) {
+          const item = cd.items[i];
+          if (item.kind === 'file' && /^image\//.test(item.type || '')) {
+            const f = item.getAsFile();
+            if (f) { file = f; break; }
+          }
+        }
+      }
+      if (!file) return; // 纯文本粘贴不拦
+      e.preventDefault();
+      acceptFile(file);
+    });
+
+    // 角色
+    $('char-select').addEventListener('change', onCharacterChange);
+
+    // 改绑搜索
+    $('btn-rebind').addEventListener('click', function () {
+      if ($('rebind-box').hidden) openRebind(); else closeRebind();
+    });
+    $('item-q').addEventListener('input', onItemQuery);
+    $('item-q').addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeRebind();
+    });
+    $('item-results').addEventListener('click', function (e) {
+      const b = e.target.closest('.item-opt');
+      if (!b) return;
+      const it = S.searchResults[Number(b.dataset.idx)];
+      if (it) applyItem(it);
+    });
+    $('btn-restore-item').addEventListener('click', function () {
+      if (!S.originalItem) return;
+      S.item = Object.assign({}, S.originalItem);
+      markEdited();
+      renderItemHead();
+      closeRebind();
+      toast('已恢复识别出的物品名');
+      refreshCurrentStock().then(function () { renderRows(); renderSummary(); });
+    });
+    $('cand-chips').addEventListener('click', function (e) {
+      const b = e.target.closest('.chip[data-cand]');
+      if (!b) return;
+      const it = S.cand[Number(b.dataset.cand)];
+      if (it) applyItem(it);
+    });
+    document.addEventListener('click', function (e) {
+      if ($('rebind-box').hidden) return;
+      if (e.target.closest('#rebind-box') || e.target.closest('#btn-rebind')) return;
+      $('item-results').hidden = true;
+    });
+
+    // 核对表：输入 / 勾选 / 下拉 / 操作按钮
+    $('rows').addEventListener('input', function (e) {
+      const el = e.target;
+      if (!el.classList || !el.classList.contains('qty-input')) return;
+      const row = S.rows[Number(el.dataset.i)];
+      if (!row) return;
+      if (el.dataset.k === 'hq') row.hqText = el.value; else row.nqText = el.value;
+      el.classList.toggle('filled', el.value.trim() !== '');
+      const cell = el.closest('.cell-qty');
+      const hint = cell ? cell.querySelector('.qty-hint') : null;
+      if (hint) hint.hidden = el.value.trim() !== '';
+      markEdited();
+    });
+    $('rows').addEventListener('change', function (e) {
+      const el = e.target;
+      if (!el.classList) return;
+      if (el.classList.contains('qty-check')) {
+        const row = S.rows[Number(el.dataset.i)];
+        if (!row) return;
+        if (el.dataset.k === 'hq') row.cHq = el.checked; else row.cNq = el.checked;
+        markEdited();
+        renderSummary();
+        return;
+      }
+      if (el.classList.contains('loc-select')) {
+        const i = Number(el.dataset.i);
+        const row = S.rows[i];
+        if (!row) return;
+        const val = el.value;
+        if (val) {
+          const dupRow = S.rows.find(function (r, j) {
+            return j !== i && r.row_kind === 'retainer' && r.loc === val && !r.skipped;
+          });
+          if (dupRow) {
+            toast('「' + val + '」已被「' + (dupRow.label || '其他雇员') + '」占用，请先改那一行', 'warn');
+            updateRowDom(i);
+            return;
+          }
+        }
+        row.loc = val;
+        row.needs_mapping = !val;
+        row.mapping_source = val ? 'manual' : 'unmapped';
+        row.curUnknown = false;
+        markEdited();
+        updateRowDom(i);
+        renderSummary();
+        if (val) {
+          refreshCurrentStock([row]).then(function () {
+            updateRowDom(i);
+            renderSummary();
+          });
+        }
+      }
+    });
+    $('rows').addEventListener('click', function (e) {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const i = Number(btn.dataset.i);
+      const row = S.rows[i];
+      if (!row) return;
+      if (btn.dataset.act === 'fill') {
+        if (row.tooltip_nq == null) return;
+        row.nqText = String(row.tooltip_nq);
+        row.cNq = true;
+        markEdited();
+        updateRowDom(i);
+        renderSummary();
+        toast('已填入悬停值 ' + fmtNum(row.tooltip_nq));
+        return;
+      }
+      if (btn.dataset.act === 'skip') {
+        row.skipped = !row.skipped;
+        if (row.skipped) { row.cNq = false; row.cHq = false; }
+        markEdited();
+        updateRowDom(i);
+        renderSummary();
+      }
+    });
+
+    // 写入方式
+    $('mode-seg').addEventListener('click', function (e) {
+      const b = e.target.closest('button[data-mode]');
+      if (!b) return;
+      S.mode = b.dataset.mode === 'add' ? 'add' : 'set';
+      Array.prototype.forEach.call($('mode-seg').children, function (child) {
+        child.classList.toggle('on', child === b);
+      });
+      markEdited();
+      renderSummary();
+    });
+
+    // 提交 / 保存映射
+    $('btn-submit').addEventListener('click', onSubmit);
+    $('btn-save-map').addEventListener('click', saveMappingsOnly);
+
+    // 确认弹层
+    $('confirm-cancel').addEventListener('click', closeConfirm);
+    $('confirm-ok').addEventListener('click', function () {
+      const cb = confirmCallback;
+      closeConfirm();
+      if (cb) cb();
+    });
+    $('confirm-overlay').addEventListener('click', function (e) {
+      if (e.target === $('confirm-overlay')) closeConfirm();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (!$('confirm-overlay').hidden) { closeConfirm(); return; }
+      if (!$('rebind-box').hidden) closeRebind();
+    });
+  }
+
+  // ━━━━━ 改绑搜索 ━━━━━
+  let itemSearchTimer = null;
+  function onItemQuery() {
+    clearTimeout(itemSearchTimer);
+    const q = $('item-q').value.trim();
+    const box = $('item-results');
+    if (!q) { box.innerHTML = ''; box.hidden = true; return; }
+    itemSearchTimer = setTimeout(function () { runItemSearch(q); }, 220);
+  }
+
+  async function runItemSearch(q) {
+    const box = $('item-results');
+    box.hidden = false;
+    box.innerHTML = '<div class="opt-loading">搜索中…</div>';
+    let data = null;
+    try {
+      data = await api('/api/item_search?q=' + encodeURIComponent(q));
+    } catch (e) {
+      box.innerHTML = '<div class="opt-loading">搜索失败：' + esc(e.message) + '</div>';
+      return;
+    }
+    if ($('item-q').value.trim() !== q) return; // 输入已变，丢弃旧结果
+    const items = data.items || [];
+    S.searchResults = items;
+    if (!items.length) {
+      box.innerHTML = '<div class="opt-loading">没有匹配的物品，换个关键词试试</div>';
+      return;
+    }
+    box.innerHTML = items.map(function (it, idx) {
+      const meta = '#' + it.id + (it.matched_alias ? ' · 备注名 ' + it.matched_alias : '');
+      return '<button type="button" class="item-opt" data-idx="' + idx + '">' +
+        '<span class="opt-name">' + esc(it.name) + '</span>' +
+        '<span class="opt-meta">' + esc(meta) + '</span></button>';
+    }).join('');
+  }
+
+  // ━━━━━ 启动 ━━━━━
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>
