@@ -22,6 +22,7 @@ import io
 import json
 import market
 import npc_shop
+import ocr_assist
 import os
 import re
 import secrets
@@ -31,6 +32,7 @@ import socketserver
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -267,6 +269,8 @@ LOCAL_ONLY_GET = {
     "/api/snapshot/download",
     "/api/data-dir",
     "/api/lan",
+    "/api/ocr/status",
+    "/api/ocr/retainers",
 }
 LOCAL_ONLY_POST = {
     "/api/db/preview",
@@ -279,6 +283,9 @@ LOCAL_ONLY_POST = {
     "/api/data/backup",
     "/api/recipe/rebuild",
     "/api/npc/rebuild",
+    "/api/ocr/retainers",
+    "/api/ocr/recognize",
+    "/api/ocr/commit",
 }
 
 DEFAULT_LOCATIONS = [
@@ -292,6 +299,7 @@ SEARCH_LIMIT_ITEMS = 40
 SEARCH_LIMIT_ROWS = 300
 MAX_ITEM_QTY = 9_999_999
 JSON_BODY_LIMIT = 2 * 1024 * 1024          # 普通 JSON 请求体上限
+OCR_UPLOAD_LIMIT = ocr_assist.OCR_UPLOAD_LIMIT  # 截图上传上限（20MB）
 DB_UPLOAD_LIMIT = 100 * 1024 * 1024        # 数据库上传上限
 UPLOAD_CHUNK = 64 * 1024
 
@@ -484,6 +492,25 @@ CREATE TABLE IF NOT EXISTS recipe_list (
     PRIMARY KEY (owner, name)
 );
 
+CREATE TABLE IF NOT EXISTS retainer_map (
+    owner        TEXT NOT NULL DEFAULT 'local',
+    character_id INTEGER NOT NULL,
+    game_name    TEXT NOT NULL,
+    location     TEXT NOT NULL,
+    sort_order   INTEGER NOT NULL DEFAULT 0,
+    updated_at   TEXT NOT NULL,
+    PRIMARY KEY (owner, character_id, game_name),
+    UNIQUE (owner, character_id, location)
+);
+
+CREATE TABLE IF NOT EXISTS ocr_commit_log (
+    owner         TEXT NOT NULL DEFAULT 'local',
+    request_id    TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    PRIMARY KEY (owner, request_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_stock_owner_item ON stock(owner, item_id);
 """
 
@@ -525,6 +552,8 @@ DB_ALL_COLUMNS = {
     "fc": {"id", "owner", "name", "world", "created_at"},
     "stock_safety_line": {"owner", "item_id", "item_name", "min_qty", "updated_at"},
     "recipe_list": {"owner", "name", "payload", "revision", "updated_at", "updated_by"},
+    "retainer_map": {"owner", "character_id", "game_name", "location", "sort_order", "updated_at"},
+    "ocr_commit_log": {"owner", "request_id", "created_at", "response_json"},
 }
 
 CORE_TABLES = {"character", "stock", "ledger"}
@@ -1385,8 +1414,11 @@ def state() -> dict:
         retainer_max: dict[str, int] = {}
         for r in conn.execute(
             "SELECT character_id, location FROM stock"
-            " WHERE owner = ? AND location LIKE '雇员%'",
-            (OWNER,),
+            " WHERE owner = ? AND location LIKE '雇员%'"
+            " UNION ALL"
+            " SELECT character_id, location FROM retainer_map"
+            " WHERE owner = ?",
+            (OWNER, OWNER),
         ):
             m = re.match(r"^雇员(\d+)$", (r["location"] or "").strip())
             if not m:
@@ -3000,6 +3032,7 @@ SNAP_AFTER = {
     "/api/alias",
     "/api/alias/delete",
     "/api/cost",
+    "/api/ocr/commit",
 }
 _snap_lock = threading.RLock()
 _restore_lock = threading.RLock()
@@ -3101,6 +3134,8 @@ def fmt_slots(qty, stack: int) -> int:
 
 def snapshot_note(route: str, res: dict) -> str:
     """把这次操作的摘要写进快照备注，方便回溯时看清做了什么。"""
+    if route == "/api/ocr/commit":
+        return f"截图录入 {res.get('item_name', '?')}（{res.get('applied', 0)} 处）"
     key = route.rsplit("/", 1)[-1]
     if key == "stock":
         verb = "覆盖" if res.get("action") == "set" else "存入"
@@ -5182,6 +5217,7 @@ def clear_demo() -> int:
         for cid in ids:
             conn.execute("DELETE FROM stock WHERE character_id = ?", (cid,))
             conn.execute("DELETE FROM ledger WHERE character_id = ?", (cid,))
+            conn.execute("DELETE FROM retainer_map WHERE character_id = ?", (cid,))
             conn.execute("DELETE FROM character WHERE id = ?", (cid,))
         conn.commit()
         return len(ids)
@@ -5616,6 +5652,10 @@ class Handler(BaseHTTPRequestHandler):
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         return ctype == "application/json"
 
+    def _ocr_content_type_ok(self) -> bool:
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        return ctype in ("image/png", "image/jpeg", "image/bmp", "application/octet-stream")
+
     def _csrf_ok(self) -> bool:
         token = self.headers.get("X-CSRF-Token") or ""
         return bool(token) and secrets.compare_digest(token, CSRF_TOKEN)
@@ -5903,6 +5943,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
+        if route == "/api/ocr/status":
+            self._json(ocr_status())
+            return
+        if route == "/api/ocr/retainers":
+            res = ocr_get_retainers(arg("character_id"))
+            self._json(res, 400 if res.get("invalid") else 200)
+            return
+
         # 静态文件
         if route in ("/", ""):
             self._file(STATIC_DIR / "ff14-stock-v2.html")
@@ -5917,7 +5965,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- POST ----
 
-    def _read_upload(self, limit: int):
+    def _read_upload(self, limit: int, suffix: str = ".db", dest_dir: Path | None = None):
         """按块把上传体写到临时文件；返回 (path, length, error)。"""
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -5927,8 +5975,9 @@ class Handler(BaseHTTPRequestHandler):
             return None, 0, "文件为空"
         if length > limit:
             return None, length, f"文件过大（上限 {limit // 1024 // 1024}MB）"
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = DATA_DIR / f"_upload_{os.getpid()}_{time.time_ns()}.db"
+        target_dir = dest_dir if dest_dir is not None else DATA_DIR
+        target_dir.mkdir(parents=True, exist_ok=True)
+        tmp = target_dir / f"_upload_{os.getpid()}_{time.time_ns()}{suffix}"
         try:
             remaining = length
             with tmp.open("wb") as fh:
@@ -5946,13 +5995,13 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             return None, length, f"上传失败：{exc}"
 
-    def _discard_request_body(self) -> None:
-        """早退 403 前读掉请求体，避免 Windows 在未读数据上关闭连接触发 RST。"""
+    def _discard_request_body(self, max_bytes: int = JSON_BODY_LIMIT) -> None:
+        """早退 403/415 前读掉请求体，避免 Windows 在未读数据上关闭连接触发 RST。"""
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return
-        if length <= 0 or length > JSON_BODY_LIMIT:
+        if length <= 0 or length > max_bytes:
             return
         remaining = length
         while remaining > 0:
@@ -5967,7 +6016,8 @@ class Handler(BaseHTTPRequestHandler):
             self._discard_request_body()
             self._json({"ok": False, "error": "手机访问未开启"}, 403)
             return
-        route = urlparse(self.path).path
+        parsed_url = urlparse(self.path)
+        route = parsed_url.path
         if not self._request_trusted():
             self._discard_request_body()
             self._json({"ok": False, "error": "请求来源不受信任，已拒绝"}, 403)
@@ -5976,14 +6026,54 @@ class Handler(BaseHTTPRequestHandler):
             self._discard_request_body()
             self._json({"ok": False, "error": "该功能只允许在本机使用"}, 403)
             return
-        if route not in ("/api/db/preview", "/api/db/restore") and not self._content_type_ok():
+        local_drain = OCR_UPLOAD_LIMIT if self._is_local_client() else JSON_BODY_LIMIT
+        if route == "/api/ocr/recognize":
+            if not self._ocr_content_type_ok():
+                self._discard_request_body(local_drain)
+                self._json(
+                    {
+                        "ok": False,
+                        "error": "请求格式不对（需要 image/png、image/jpeg、image/bmp 或 application/octet-stream）",
+                    },
+                    415,
+                )
+                return
+        elif route not in ("/api/db/preview", "/api/db/restore") and not self._content_type_ok():
+            self._discard_request_body()
             self._json({"ok": False, "error": "请求格式不对（需要 application/json）"}, 415)
             return
         if not route.startswith("/api/page/") and not self._csrf_ok():
+            self._discard_request_body(local_drain)
             self._json({"ok": False, "error": "CSRF token 失效，请刷新页面后重试"}, 403)
             return
         if _RESTORING and route not in ("/api/page/ping", "/api/page/closed"):
+            self._discard_request_body(local_drain)
             self._json({"ok": False, "error": "正在恢复数据，请稍后再试"}, 503)
+            return
+
+        if route == "/api/ocr/recognize":
+            tmp, _length, err = self._read_upload(
+                OCR_UPLOAD_LIMIT, suffix=".img", dest_dir=Path(tempfile.gettempdir())
+            )
+            if tmp is None:
+                if "过大" in err:
+                    self._json({"ok": False, "error": err}, 413)
+                else:
+                    self._json({"ok": False, "invalid": True, "error": err}, 400)
+                return
+            try:
+                qs = parse_qs(parsed_url.query)
+                raw_cid = (qs.get("character_id") or [""])[0]
+                result = ocr_recognize_file(tmp, raw_cid)
+            except Exception as exc:  # noqa: BLE001
+                log_error("ocr recognize", exc)
+                result = {"ok": False, "error": f"截图识别失败：{exc}"}
+            finally:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self._json(result, 400 if result.get("invalid") else 200)
             return
 
         if route == "/api/db/preview":
@@ -6288,6 +6378,14 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/clear_demo":
                 removed = clear_demo()
                 result = {"ok": True, "removed": removed}
+            elif route == "/api/ocr/retainers":
+                result = ocr_save_retainers(
+                    payload.get("character_id"),
+                    payload.get("mappings") if "mappings" in payload else payload.get("retainers"),
+                    replace=bool(payload.get("replace", True)),
+                )
+            elif route == "/api/ocr/commit":
+                result = ocr_commit(payload)
             else:
                 self._json({"ok": False, "error": "未知接口"}, 404)
                 return
@@ -6304,6 +6402,7 @@ class Handler(BaseHTTPRequestHandler):
                 and isinstance(result, dict)
                 and result.get("ok")
                 and not result.get("unchanged")
+                and not result.get("deduplicated")
             ):
                 auto_snapshot(snapshot_note(route, result))
         except Exception as exc:  # noqa: BLE001
@@ -7184,6 +7283,667 @@ def recipe_list_delete(name, base_revision=None) -> dict:
     except sqlite3.Error:
         conn.rollback()
         raise
+    finally:
+        conn.close()
+
+
+# --------------------------------------------------------------------------
+# 截图辅助录入（本地 OCR，本机专用）
+# --------------------------------------------------------------------------
+
+OCR_COMMIT_LOG_KEEP = 200
+
+
+def _ocr_parse_char_id(raw_cid, *, allow_zero: bool = False) -> tuple[int | None, str]:
+    if allow_zero and raw_cid in (None, "", "0", 0):
+        return 0, ""
+    if isinstance(raw_cid, bool):
+        return None, "缺少有效的 character_id"
+    if isinstance(raw_cid, int):
+        cid = raw_cid
+    elif isinstance(raw_cid, str) and raw_cid.strip().isdigit():
+        cid = int(raw_cid.strip())
+    else:
+        return None, "缺少有效的 character_id"
+    if cid <= 0:
+        return None, "缺少有效的 character_id"
+    return cid, ""
+
+
+def _ocr_retainer_rows(conn: sqlite3.Connection, character_id: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT game_name, location, sort_order, updated_at FROM retainer_map"
+        " WHERE owner = ? AND character_id = ?",
+        (OWNER, character_id),
+    ).fetchall()
+
+    def _sort_key(r) -> tuple[int, int, str]:
+        loc = str(r["location"] or "")
+        m = re.fullmatch(r"雇员(\d+)", loc)
+        slot_num = int(m.group(1)) if m else 99
+        return (int(r["sort_order"]), slot_num, str(r["game_name"]))
+
+    ordered = sorted(rows, key=_sort_key)
+    return [
+        {
+            "game_name": r["game_name"],
+            "location": r["location"],
+            "sort_order": int(r["sort_order"]),
+            "updated_at": r["updated_at"],
+        }
+        for r in ordered
+    ]
+
+
+def _validate_retainer_mappings(
+    raw_mappings, *, allow_empty_unbind: bool = False
+) -> tuple[list[tuple[str, str]] | None, str]:
+    if not isinstance(raw_mappings, list):
+        return None, "mappings 必须是数组"
+    if len(raw_mappings) > 20:
+        return None, "雇员绑定数量不能超过 20 条"
+
+    allowed_slots = set(ocr_assist.RETAINER_SLOTS)
+    seen_names: set[str] = set()
+    seen_locs: dict[str, str] = {}
+    validated: list[tuple[str, str]] = []
+
+    for entry in raw_mappings:
+        if not isinstance(entry, dict):
+            return None, "mappings 每项必须是对象"
+        gname = str(entry.get("game_name") or "").strip()
+        if not gname or len(gname) > 40:
+            return None, "雇员游戏名长度需在 1–40 个字符之间"
+        if gname in ocr_assist.FIXED_SET:
+            return None, f"「{gname}」是系统固定仓位，不能作为雇员名字"
+        if gname in seen_names:
+            return None, f"雇员名「{gname}」在请求中重复出现"
+        seen_names.add(gname)
+
+        loc = str(entry.get("location") or "").strip()
+        if loc == "" and allow_empty_unbind:
+            validated.append((gname, ""))
+            continue
+        if loc not in allowed_slots:
+            return None, f"雇员槽位不合法：{loc or '空'}（仅允许 雇员1–雇员10）"
+        if loc in seen_locs:
+            return None, f"同一角色不能把「{seen_locs[loc]}」和「{gname}」同时绑定到「{loc}」"
+        seen_locs[loc] = gname
+        validated.append((gname, loc))
+
+    return validated, ""
+
+
+def _apply_retainer_mappings_tx(
+    conn: sqlite3.Connection,
+    character_id: int,
+    validated: list[tuple[str, str]],
+    *,
+    replace: bool,
+    ts: str,
+) -> list[str]:
+    existing = conn.execute(
+        "SELECT game_name, location, sort_order FROM retainer_map"
+        " WHERE owner = ? AND character_id = ?",
+        (OWNER, character_id),
+    ).fetchall()
+    old_by_loc = {str(r["location"]): str(r["game_name"]) for r in existing}
+    old_order = {str(r["game_name"]): int(r["sort_order"]) for r in existing}
+    incoming_names = {g for g, loc in validated if loc}
+
+    unbound_previous: list[str] = []
+    for _g, loc in validated:
+        if loc and loc in old_by_loc:
+            prev_name = old_by_loc[loc]
+            if prev_name not in incoming_names and prev_name not in unbound_previous:
+                unbound_previous.append(prev_name)
+
+    if replace:
+        conn.execute(
+            "DELETE FROM retainer_map WHERE owner = ? AND character_id = ?",
+            (OWNER, character_id),
+        )
+        for idx, (gname, loc) in enumerate(validated):
+            if not loc:
+                continue
+            conn.execute(
+                "INSERT INTO retainer_map(owner, character_id, game_name, location, sort_order, updated_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (OWNER, character_id, gname, loc, idx, ts),
+            )
+    else:
+        for gname, loc in validated:
+            conn.execute(
+                "DELETE FROM retainer_map WHERE owner = ? AND character_id = ? AND game_name = ?",
+                (OWNER, character_id, gname),
+            )
+            if loc:
+                conn.execute(
+                    "DELETE FROM retainer_map WHERE owner = ? AND character_id = ? AND location = ?",
+                    (OWNER, character_id, loc),
+                )
+        base_order = max(old_order.values(), default=-1) + 1
+        for idx, (gname, loc) in enumerate(validated):
+            if not loc:
+                continue
+            conn.execute(
+                "INSERT INTO retainer_map(owner, character_id, game_name, location, sort_order, updated_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (OWNER, character_id, gname, loc, old_order.get(gname, base_order + idx), ts),
+            )
+    return unbound_previous
+
+
+def ocr_status() -> dict:
+    return ocr_assist.HELPER_POOL.status(res_dir=RES_DIR, app_dir=APP_DIR)
+
+
+def ocr_get_retainers(raw_cid) -> dict:
+    cid, err = _ocr_parse_char_id(raw_cid)
+    if err or cid is None:
+        return {"ok": False, "invalid": True, "error": err}
+    conn = connect()
+    try:
+        chr_row = conn.execute(
+            "SELECT id, account, name, world FROM character WHERE id = ? AND owner = ?",
+            (cid, OWNER),
+        ).fetchone()
+        if chr_row is None:
+            return {"ok": False, "error": "角色不存在"}
+        rows = _ocr_retainer_rows(conn, cid)
+    finally:
+        conn.close()
+    return {
+        "ok": True,
+        "character_id": cid,
+        "character": dict(chr_row),
+        "retainers": rows,
+        "slots": list(ocr_assist.RETAINER_SLOTS),
+    }
+
+
+def ocr_save_retainers(raw_cid, raw_mappings, *, replace: bool = True) -> dict:
+    cid, err = _ocr_parse_char_id(raw_cid)
+    if err or cid is None:
+        return {"ok": False, "invalid": True, "error": err}
+    validated, map_err = _validate_retainer_mappings(raw_mappings, allow_empty_unbind=True)
+    if map_err or validated is None:
+        return {"ok": False, "invalid": True, "error": map_err}
+
+    ts = now_iso()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        chr_row = conn.execute(
+            "SELECT id, account, name, world FROM character WHERE id = ? AND owner = ?",
+            (cid, OWNER),
+        ).fetchone()
+        if chr_row is None:
+            conn.rollback()
+            return {"ok": False, "error": "角色不存在"}
+        unbound_prev = _apply_retainer_mappings_tx(
+            conn, cid, validated, replace=replace, ts=ts
+        )
+        rows = _ocr_retainer_rows(conn, cid)
+        conn.commit()
+    except sqlite3.Error as exc:
+        conn.rollback()
+        log_error("保存雇员映射", exc)
+        return {"ok": False, "error": f"保存失败：{exc}"}
+    finally:
+        conn.close()
+
+    return {
+        "ok": True,
+        "character_id": cid,
+        "retainers": rows,
+        "slots": list(ocr_assist.RETAINER_SLOTS),
+        "unbound_previous": unbound_prev,
+    }
+
+
+def _ocr_match_item(ocr_name: str) -> dict:
+    clean = (ocr_name or "").strip()
+    item_id, canonical = resolve_item(clean) if clean else (0, "")
+    candidates = suggest_items(clean, 8) if clean else []
+
+    if item_id > 0:
+        info = INDEX.by_id(item_id) if INDEX.loaded else None
+        match_type = "alias" if norm(canonical) != norm(clean) else "exact"
+        return {
+            "matched": True,
+            "match_type": match_type,
+            "item_id": item_id,
+            "item_name": canonical,
+            "ocr_name": clean,
+            "icon": icon_url((info or {}).get("icon", 0)),
+            "can_hq": INDEX.can_be_hq(item_id) if INDEX.loaded else -1,
+            "stack": stack_of(item_id),
+            "candidates": candidates[:6],
+        }
+
+    # 模糊字符重合兜底：小字笔画误读 1~2 字时仍给出近似候选供前端一键改绑
+    if len(candidates) < 6 and clean and INDEX.loaded:
+        seen_ids = {int(c["id"]) for c in candidates}
+        q_norm = norm(clean)
+        q_chars = set(q_norm)
+        min_common = max(1, (len(q_chars) + 1) // 2)
+        extra: list[tuple[int, int, str, int]] = []
+        for iid, name, nn in INDEX._norm_names:  # noqa: SLF001
+            if iid in seen_ids or abs(len(nn) - len(q_norm)) > 3:
+                continue
+            common = sum(1 for ch in q_chars if ch in nn)
+            if common >= min_common:
+                score = int(common * 300 / max(len(q_chars), len(nn), 1))
+                extra.append((score, abs(len(nn) - len(q_norm)), name, iid))
+        extra.sort(key=lambda row: (-row[0], row[1], row[2]))
+        alias_map = aliases_by_item()
+        for score, _diff, name, iid in extra[: 8 - len(candidates)]:
+            info = INDEX.by_id(iid) or {}
+            candidates.append(
+                {
+                    "id": iid,
+                    "name": name,
+                    "icon": icon_url(info.get("icon", 0)),
+                    "score": score,
+                    "stack": stack_of(iid),
+                    "can_be_hq": INDEX.can_be_hq(iid),
+                    "matched_alias": "",
+                    "aliases": alias_map.get(iid, [])[:4],
+                }
+            )
+
+    return {
+        "matched": False,
+        "match_type": "unmatched",
+        "item_id": 0,
+        "item_name": clean,
+        "ocr_name": clean,
+        "icon": "",
+        "can_hq": -1,
+        "stack": 0,
+        "candidates": candidates[:8],
+    }
+
+
+def ocr_recognize_file(image_path: Path, raw_cid) -> dict:
+    cid, err = _ocr_parse_char_id(raw_cid, allow_zero=True)
+    if err or cid is None:
+        return {"ok": False, "invalid": True, "error": err}
+
+    saved_retainers: list[dict] = []
+    if cid > 0:
+        conn = connect()
+        try:
+            chr_row = conn.execute(
+                "SELECT id FROM character WHERE id = ? AND owner = ?",
+                (cid, OWNER),
+            ).fetchone()
+            if chr_row is None:
+                return {"ok": False, "error": "角色不存在"}
+            saved_retainers = _ocr_retainer_rows(conn, cid)
+        finally:
+            conn.close()
+
+    def _read_char_stock(canonical_name: str) -> dict[tuple[str, int], int]:
+        if cid <= 0 or not canonical_name:
+            return {}
+        conn = connect()
+        try:
+            rows = conn.execute(
+                "SELECT location, hq, qty FROM stock"
+                " WHERE owner = ? AND character_id = ? AND item_name = ?",
+                (OWNER, cid, canonical_name),
+            ).fetchall()
+            return {(str(r["location"]), int(r["hq"])): int(r["qty"]) for r in rows}
+        finally:
+            conn.close()
+
+    return ocr_assist.recognize_holding_image(
+        image_path,
+        res_dir=RES_DIR,
+        app_dir=APP_DIR,
+        character_id=cid,
+        saved_retainers=saved_retainers,
+        item_matcher=_ocr_match_item,
+        stock_reader=_read_char_stock if cid > 0 else None,
+    )
+
+
+def ocr_commit(payload: dict) -> dict:
+    """原子提交整张截图的勾选行 + 角色雇员名映射，支持 request_id 幂等防重放。"""
+    if not isinstance(payload, dict):
+        return {"ok": False, "invalid": True, "error": "请求体必须是 JSON 对象"}
+
+    raw_req_id = payload.get("request_id")
+    if not isinstance(raw_req_id, str):
+        return {"ok": False, "invalid": True, "error": "缺少有效的 request_id"}
+    req_id = raw_req_id.strip()
+    if not req_id or len(req_id) > 128:
+        return {"ok": False, "invalid": True, "error": "request_id 长度需在 1–128 个字符之间"}
+
+    # 先快速检查是否属于重复请求（事务内还会再做一次防并发复核）
+    conn_ro = connect()
+    try:
+        dup_row = conn_ro.execute(
+            "SELECT response_json FROM ocr_commit_log WHERE owner = ? AND request_id = ?",
+            (OWNER, req_id),
+        ).fetchone()
+    finally:
+        conn_ro.close()
+    if dup_row is not None:
+        try:
+            cached = json.loads(dup_row["response_json"])
+            if isinstance(cached, dict):
+                cached["deduplicated"] = True
+                return cached
+        except ValueError:
+            pass
+
+    cid, cid_err = _ocr_parse_char_id(payload.get("character_id"))
+    if cid_err or cid is None:
+        return {"ok": False, "invalid": True, "error": cid_err}
+
+    allow_unbound = bool(payload.get("allow_unbound"))
+    raw_item_id = payload.get("item_id")
+    raw_item_name = str(payload.get("item_name") or "").strip()
+
+    resolved_id = 0
+    canonical = ""
+    if raw_item_id not in (None, "", 0, "0"):
+        if isinstance(raw_item_id, bool) or not isinstance(raw_item_id, int) or raw_item_id < 0:
+            return {"ok": False, "invalid": True, "error": "item_id 必须是非负整数"}
+        if INDEX.loaded:
+            info = INDEX.by_id(raw_item_id)
+            if info and info.get("name"):
+                resolved_id = raw_item_id
+                canonical = str(info["name"])
+            elif not raw_item_name:
+                return {"ok": False, "invalid": True, "error": "物品表里没有这个 item_id"}
+
+    if not canonical:
+        if not raw_item_name:
+            return {"ok": False, "invalid": True, "error": "材料名不能为空"}
+        resolved_id, canonical = resolve_item(raw_item_name)
+        if INDEX.loaded and not resolved_id and not allow_unbound:
+            return {
+                "ok": False,
+                "hint": "pick",
+                "error": f"库里没有「{raw_item_name}」这个名字",
+                "suggestions": [s["name"] for s in suggest_items(raw_item_name, 6)],
+            }
+
+    validated_retainers: list[tuple[str, str]] = []
+    if payload.get("retainer_mappings") is not None:
+        val_ret, ret_err = _validate_retainer_mappings(
+            payload.get("retainer_mappings"), allow_empty_unbind=True
+        )
+        if ret_err or val_ret is None:
+            return {"ok": False, "invalid": True, "error": ret_err}
+        validated_retainers = val_ret
+
+    raw_items = payload.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        return {"ok": False, "invalid": True, "error": "没有待提交的库存行"}
+    if len(raw_items) > 64:
+        return {"ok": False, "invalid": True, "error": "单次提交行数不能超过 64 行"}
+
+    parsed_items: list[dict] = []
+    seen_cells: set[tuple[str, int]] = set()
+
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            return {"ok": False, "invalid": True, "error": "items 每项必须是对象"}
+        loc = str(entry.get("location") or "").strip()
+        if loc not in ocr_assist.OCR_ALLOWED_LOCATIONS:
+            return {
+                "ok": False,
+                "invalid": True,
+                "error": f"截图录入不支持该位置：{loc or '空'}（仅允许 背包、鞍囊、雇员1–雇员10）",
+            }
+
+        raw_hq = entry.get("hq", 0)
+        if isinstance(raw_hq, bool):
+            hq = 1 if raw_hq else 0
+        elif isinstance(raw_hq, int) and raw_hq in (0, 1):
+            hq = raw_hq
+        else:
+            return {"ok": False, "invalid": True, "error": f"位置「{loc}」的 hq 参数不合法"}
+
+        cell_key = (loc, hq)
+        if cell_key in seen_cells:
+            return {
+                "ok": False,
+                "invalid": True,
+                "error": f"同一请求内位置「{loc}」（{'HQ' if hq else 'NQ'}）重复提交",
+            }
+        seen_cells.add(cell_key)
+
+        mode = str(entry.get("mode") or "set").strip().lower()
+        if mode not in ("set", "add"):
+            return {"ok": False, "invalid": True, "error": "mode 只能是 set 或 add"}
+
+        qty = _valid_item_qty(entry.get("qty"), allow_zero=True)
+        if qty is None:
+            return {
+                "ok": False,
+                "invalid": True,
+                "error": f"位置「{loc}」的数量必须是 0–{MAX_ITEM_QTY} 的整数（999+ 请先补填精确数量）",
+            }
+
+        confirm_zero = entry.get("confirm_zero") is True
+        if mode == "set" and qty == 0 and not confirm_zero:
+            return {
+                "ok": False,
+                "invalid": True,
+                "error": f"位置「{loc}」设为 0 将清空原有库存，请确认清零（confirm_zero）后再提交",
+            }
+
+        parsed_items.append(
+            {
+                "location": loc,
+                "hq": hq,
+                "mode": mode,
+                "qty": qty,
+                "confirm_zero": confirm_zero,
+            }
+        )
+
+    ts = now_iso()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+
+        dup_tx = conn.execute(
+            "SELECT response_json FROM ocr_commit_log WHERE owner = ? AND request_id = ?",
+            (OWNER, req_id),
+        ).fetchone()
+        if dup_tx is not None:
+            conn.rollback()
+            cached = json.loads(dup_tx["response_json"])
+            cached["deduplicated"] = True
+            return cached
+
+        chr_row = conn.execute(
+            "SELECT id, name, world, account FROM character WHERE id = ? AND owner = ?",
+            (cid, OWNER),
+        ).fetchone()
+        if chr_row is None:
+            conn.rollback()
+            return {"ok": False, "error": "角色不存在"}
+
+        unbound_prev: list[str] = []
+        if validated_retainers:
+            unbound_prev = _apply_retainer_mappings_tx(
+                conn, cid, validated_retainers, replace=False, ts=ts
+            )
+
+        applied = 0
+        cleared = 0
+        unchanged_count = 0
+        row_results: list[dict] = []
+
+        for item in parsed_items:
+            loc = item["location"]
+            hq = item["hq"]
+            mode = item["mode"]
+            qty = item["qty"]
+
+            existing = conn.execute(
+                "SELECT id, qty FROM stock WHERE owner = ? AND character_id = ?"
+                " AND item_name = ? AND location = ? AND hq = ?",
+                (OWNER, cid, canonical, loc, hq),
+            ).fetchone()
+            old_qty = int(existing["qty"]) if existing is not None else 0
+
+            if mode == "add":
+                if qty == 0:
+                    unchanged_count += 1
+                    row_results.append(
+                        {"location": loc, "hq": hq, "mode": mode, "action": "noop",
+                         "qty_before": old_qty, "qty_after": old_qty, "unchanged": True}
+                    )
+                    continue
+                new_qty = old_qty + qty
+                if new_qty > MAX_ITEM_QTY:
+                    conn.rollback()
+                    return {
+                        "ok": False,
+                        "invalid": True,
+                        "error": f"位置「{loc}」累加后超过上限 {MAX_ITEM_QTY}",
+                    }
+                if existing is not None:
+                    conn.execute(
+                        "UPDATE stock SET qty = ?, item_id = ?, source = 'ocr', updated_at = ? WHERE id = ?",
+                        (new_qty, resolved_id, ts, existing["id"]),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO stock(owner, item_id, item_name, character_id, location,"
+                        " hq, qty, source, fc_id, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (OWNER, resolved_id, canonical, cid, loc, hq, new_qty, "ocr", 0, ts),
+                    )
+                conn.execute(
+                    "INSERT INTO ledger(owner, ts, action, item_id, item_name, character_id,"
+                    " location, hq, delta, qty_after, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (OWNER, ts, "add", resolved_id, canonical, cid, loc, hq, qty, new_qty, "截图录入"),
+                )
+                applied += 1
+                row_results.append(
+                    {"location": loc, "hq": hq, "mode": mode, "action": "add",
+                     "qty_before": old_qty, "qty_after": new_qty, "unchanged": False}
+                )
+            else:
+                if qty == 0:
+                    if existing is None:
+                        unchanged_count += 1
+                        row_results.append(
+                            {"location": loc, "hq": hq, "mode": mode, "action": "noop",
+                             "qty_before": 0, "qty_after": 0, "unchanged": True}
+                        )
+                        continue
+                    conn.execute("DELETE FROM stock WHERE id = ?", (existing["id"],))
+                    if old_qty == 0:
+                        unchanged_count += 1
+                        row_results.append(
+                            {"location": loc, "hq": hq, "mode": mode, "action": "noop",
+                             "qty_before": 0, "qty_after": 0, "unchanged": True}
+                        )
+                        continue
+                    conn.execute(
+                        "INSERT INTO ledger(owner, ts, action, item_id, item_name, character_id,"
+                        " location, hq, delta, qty_after, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (OWNER, ts, "clear", resolved_id, canonical, cid, loc, hq, -old_qty, 0, "截图录入清零"),
+                    )
+                    applied += 1
+                    cleared += 1
+                    row_results.append(
+                        {"location": loc, "hq": hq, "mode": mode, "action": "clear",
+                         "qty_before": old_qty, "qty_after": 0, "unchanged": False}
+                    )
+                else:
+                    if existing is not None:
+                        if old_qty == qty:
+                            unchanged_count += 1
+                            row_results.append(
+                                {"location": loc, "hq": hq, "mode": mode, "action": "noop",
+                                 "qty_before": old_qty, "qty_after": qty, "unchanged": True}
+                            )
+                            continue
+                        delta = qty - old_qty
+                        conn.execute(
+                            "UPDATE stock SET qty = ?, item_id = ?, source = 'ocr', updated_at = ? WHERE id = ?",
+                            (qty, resolved_id, ts, existing["id"]),
+                        )
+                        conn.execute(
+                            "INSERT INTO ledger(owner, ts, action, item_id, item_name, character_id,"
+                            " location, hq, delta, qty_after, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            (OWNER, ts, "set", resolved_id, canonical, cid, loc, hq, delta, qty, "截图录入"),
+                        )
+                        applied += 1
+                        row_results.append(
+                            {"location": loc, "hq": hq, "mode": mode, "action": "set",
+                             "qty_before": old_qty, "qty_after": qty, "unchanged": False}
+                        )
+                    else:
+                        conn.execute(
+                            "INSERT INTO stock(owner, item_id, item_name, character_id, location,"
+                            " hq, qty, source, fc_id, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            (OWNER, resolved_id, canonical, cid, loc, hq, qty, "ocr", 0, ts),
+                        )
+                        conn.execute(
+                            "INSERT INTO ledger(owner, ts, action, item_id, item_name, character_id,"
+                            " location, hq, delta, qty_after, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            (OWNER, ts, "store", resolved_id, canonical, cid, loc, hq, qty, qty, "截图录入"),
+                        )
+                        applied += 1
+                        row_results.append(
+                            {"location": loc, "hq": hq, "mode": mode, "action": "store",
+                             "qty_before": 0, "qty_after": qty, "unchanged": False}
+                        )
+
+        total = int(
+            conn.execute(
+                "SELECT COALESCE(SUM(qty), 0) AS q FROM stock WHERE owner = ? AND item_name = ?",
+                (OWNER, canonical),
+            ).fetchone()["q"]
+        )
+        who = f"{chr_row['name']}@{chr_row['world']}" if chr_row["world"] else chr_row["name"]
+        response = {
+            "ok": True,
+            "request_id": req_id,
+            "deduplicated": False,
+            "character_id": cid,
+            "character": who,
+            "item_id": resolved_id,
+            "item_name": canonical,
+            "unbound": resolved_id == 0,
+            "applied": applied,
+            "cleared": cleared,
+            "unchanged_count": unchanged_count,
+            "unchanged": applied == 0,
+            "total": total,
+            "results": row_results,
+            "retainers_saved": sum(1 for _g, loc in validated_retainers if loc),
+            "unbound_previous": unbound_prev,
+        }
+        conn.execute(
+            "INSERT INTO ocr_commit_log(owner, request_id, created_at, response_json)"
+            " VALUES(?,?,?,?)",
+            (OWNER, req_id, ts, json.dumps(response, ensure_ascii=False)),
+        )
+        conn.execute(
+            "DELETE FROM ocr_commit_log WHERE owner = ? AND rowid NOT IN ("
+            "  SELECT rowid FROM ocr_commit_log WHERE owner = ? ORDER BY rowid DESC LIMIT ?"
+            ")",
+            (OWNER, OWNER, OCR_COMMIT_LOG_KEEP),
+        )
+        conn.commit()
+        return response
+    except sqlite3.Error as exc:
+        conn.rollback()
+        log_error("截图批量录入", exc)
+        return {"ok": False, "error": f"保存失败，库存未改动：{exc}"}
     finally:
         conn.close()
 

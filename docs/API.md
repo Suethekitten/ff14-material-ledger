@@ -17,6 +17,7 @@
 
 - 请求体 `Content-Type: application/json`，上限 2MB；否则 415 / 413
   - 例外：`/api/db/preview`、`/api/db/restore` 的请求体是 `.db` 文件原始字节，上限 100MB
+  - 例外：`/api/ocr/recognize` 的请求体是截图原始字节，允许 `image/png`、`image/jpeg`、`image/bmp`、`application/octet-stream`，上限 20MB
 - 请求头带 `X-CSRF-Token`，值取自 `GET /api/state` 的 `csrf_token`。每次服务重启都会变，失效返回 403，前端应提示刷新页面
   - 例外：`/api/page/*` 不校验 token
 - 正在恢复数据库时，除 `/api/page/ping`、`/api/page/closed` 外都返回 503
@@ -27,7 +28,7 @@
 - **业务失败多数仍是 HTTP 200**，前端必须看 `ok` 字段，不能只看状态码
 - 参数校验失败时带 `"invalid": true`，HTTP 400
 - 未知接口 404；服务内部异常 500，`error` 以「处理失败：」开头，详情写进 `data\error.log`
-- 写成功后，这些接口会自动打快照：`/api/stock`、`/api/stock/take`、`/api/stock/move`、`/api/stock/update`、`/api/stock/delete`、`/api/undo`、`/api/alias`、`/api/alias/delete`、`/api/cost`（返回 `unchanged: true` 时不打）
+- 写成功后，这些接口会自动打快照：`/api/stock`、`/api/stock/take`、`/api/stock/move`、`/api/stock/update`、`/api/stock/delete`、`/api/undo`、`/api/alias`、`/api/alias/delete`、`/api/cost`、`/api/ocr/commit`（返回 `unchanged: true` 或 `deduplicated: true` 时不打）
 
 ### 数量
 
@@ -170,6 +171,13 @@
 | `/api/snapshots` | — | `snapshots`、`keep` | |
 | `/api/snapshot/preview` | `name` | `name`、`items[]`（`name`、`item_id`、`hq`、`total`、`stack`、`holders[]`）、`ledger_count`；`holders` 含 `character`、`world`、`location`、`qty` | |
 | `/api/snapshot/download` | `name` | **二进制文件**，不是 JSON；找不到 404 | **本机** |
+
+### 截图录入（本地 OCR）
+
+| 接口 | 参数 | 返回要点 | 备注 |
+|---|---|---|---|
+| `/api/ocr/status` | — | `ok:true`、`available`、`helper_found`、`zh_hans_ready`、`languages[]`、`version`、`message`（不可用时说明原因与排查步骤） | **本机** |
+| `/api/ocr/retainers` | `character_id`（正整数，必填） | `character_id`、`character{id, account, name, world}`、`retainers[{game_name, location, sort_order, updated_at}]`、`slots`（`["雇员1", …, "雇员10"]`）；缺或非法 `character_id` 返回 HTTP 400 `invalid:true`，角色不存在返回 `{ok:false, error:"角色不存在"}` | **本机** |
 
 ## POST 接口
 
@@ -342,6 +350,43 @@
 | `/api/db/restore` | `.db` 文件字节 | 整份覆盖。先校验结构，原库自动备份，失败回滚。返回字段同 `/api/snapshot/restore`：`replaced`、`rolled_back`、`backup`、`stage` |
 | `/api/recipe/rebuild` | — | 重新下载并构建配方表 |
 | `/api/npc/rebuild` | — | 重新下载并构建 NPC 商店表 |
+| `/api/ocr/retainers` | `character_id`、`mappings: [{game_name, location}]`、`replace?`（缺省 `true`） | 保存/更新角色的雇员游戏名绑定表；详见下方「截图辅助录入」 |
+| `/api/ocr/recognize` | 查询参数 `character_id?`；请求体为 PNG / JPEG / BMP 截图原始字节（≤20MB） | 只识别不写库，临时文件即用即删；返回结构化待核对表，详见下方「截图辅助录入」 |
+| `/api/ocr/commit` | `request_id`、`character_id`、`item_id?`、`item_name`、`allow_unbound?`、`retainer_mappings?`、`items: [...]` | 原子提交整张截图勾选行与雇员绑定，幂等防重放。快照 |
+
+#### 截图辅助录入（`/api/ocr/*`）请求与返回结构
+
+全部 `/api/ocr/*` 接口均为 **本机** 专用（`LOCAL_ONLY_GET` / `LOCAL_ONLY_POST`），开启手机访问时非本机客户端调用一律返回 HTTP 403 `该功能只允许在本机使用`。存储表 `retainer_map` 与幂等日志表 `ocr_commit_log` 均在 `stock.db` 内，随快照/备份一起走并兼容旧库升级与恢复。
+
+1. `GET /api/ocr/status`（**本机**）：
+   - 返回：`{ok: true, available: bool, helper_found: bool, zh_hans_ready: bool, languages: string[], version: string, message: string}`。
+   - 组件缺失、被系统拦截或未安装简体中文 OCR 语言包时仍返回 `ok: true, available: false`，由 `message` 给出中文可操作说明。
+
+2. `POST /api/ocr/retainers`（**本机**）：
+   - 请求：`character_id`（正整数）、`mappings: [{game_name, location}]`（也兼容旧别名字段 `retainers`）、`replace?`（布尔，缺省 `true` 全量替换该角色映射；传 `false` 时按增量合并更新，`location` 传空串可解绑该 `game_name`）。
+   - 校验：`location` 仅允许 `雇员1`–`雇员10`；`game_name` 长度 1–40 且不能是 6 个系统固定行名；同一请求内禁止重复 `game_name` 或把两个不同 `game_name` 绑到同一 `雇员N`（否则 HTTP 400 `{ok:false, invalid:true, error}`）。换绑占用已有槽位时自动优雅解绑原雇员名并在 `unbound_previous[]` 返回。
+   - 成功返回：`{ok: true, character_id, retainers: [{game_name, location, sort_order, updated_at}], slots: ["雇员1", …, "雇员10"], unbound_previous: string[]}`。
+
+3. `POST /api/ocr/recognize?character_id=<id>`（**本机**）：
+   - 请求头：`Content-Type` 为 `image/png`、`image/jpeg`、`image/bmp` 或 `application/octet-stream`（不符返回 HTTP 415），带 `X-CSRF-Token`；请求体为图片原始字节，上限 20MB（超限返回 HTTP 413；空体或非 PNG/JPEG/BMP 文件头返回 HTTP 400 `invalid:true`）。
+   - `character_id` 查询参数可选（缺省 `0`）：传入有效角色 ID 时自动套用已存 `retainer_map` 并附带各仓位当前库存 `current_nq` / `current_hq`；角色不存在返回 `{ok:false, error:"角色不存在"}`。
+   - 非「查看持有情况」截图或组件不可用时返回 HTTP 200 `{ok: false, code?, error}`（不抛 500）。
+   - 成功返回：
+     - 顶层：`ok:true`、`character_id`、`ocr_name`、`item`、`total{raw, ok, nq, hq, plus}`、`total_check`（`ok` / `mismatch` / `lower_bound_ok` / `lower_bound_fail` / `unknown`）、`known_nq`、`known_hq`、`plus_rows`、`fixed_rows_complete`、`has_hq_col`、`rows[]`、`hover_tooltips[]`、`warnings[]`、`retainer_slots[]`、`saved_retainers[]`、`image_size:[w,h]`、`duration_ms`。
+     - `item`：`matched`（布尔）、`match_type`（`exact` / `alias` / `unmatched`）、`item_id`、`item_name`、`ocr_name`、`icon`、`can_hq`（`1` / `0` / `-1`）、`stack`、`candidates[]`（同 `/api/item_search` 联想项结构）。
+     - `rows[]` 每项：`index`、`label`、`raw_label`、`row_kind`（`fixed` / `fixed_skip` / `retainer`）、`supported`、`skip_reason`（不支持行固定为 `"unsupported_location"`，其余空串）、`location`（`背包` / `鞍囊` / `雇员1`..`雇员10` / 未映射或跳过为空串）、`mapping_source`（`fixed` / `skip` / `saved` / `auto_order` / `unmapped`）、`needs_mapping`、`status`（`fresh` / `stale` / `unknown`）、`status_detail`（`fresh_diamond` / `fresh_check` / `stale_question` / `unknown`）、`has_block`、`raw_qty`、`qty_ok`、`nq`、`hq`、`has_hq_col`、`plus`、`plus_nq`、`plus_hq`、`tooltip_nq`（悬停提示框候选数，未命中为 `null`，不自动填入 `nq`）、`current_nq`、`current_hq`、`flags[]`、`default_checked`、`default_checked_nq`、`default_checked_hq`。
+     - `hover_tooltips[]` 每项：`raw`、`nq`、`box`、`dark_ratio`、`for_row`、`for_row_index`。
+
+4. `POST /api/ocr/commit`（**本机**，快照）：
+   - 请求：`request_id`（必填非空字符串，1–128 字符，幂等键）、`character_id`（正整数）、`item_id?`、`item_name`、`allow_unbound?`（缺省 `false`）、`retainer_mappings?: [{game_name, location}]`（可选，随同一事务持久化本次确认的雇员绑定）、`items: [{location, hq?, mode?, qty, confirm_zero?}]`（1–64 条）。
+   - 严格校验（任一条不合法整批回滚并返回 HTTP 400 `invalid:true`）：
+     - `location` 仅允许 `背包`、`鞍囊`、`雇员1`–`雇员10`；
+     - 同一请求内禁止对同一 `(location, hq)` 重复提交多条；
+     - `mode` 仅允许 `set`（缺省）或 `add`；
+     - `qty` 必须是 `0`–`MAX_ITEM_QTY` 的 JSON 整数（拒绝空值、布尔、小数、负数、超限或 `"999+"` 字符串，`mode="add"` 累加后超上限同样拒绝）；
+     - 当 `mode == "set"` 且 `qty == 0` 时，**必须传 `confirm_zero: true`**，否则拒绝；确认清零时若该格原有正数库存则删除该库存行并写入 `action="clear"`、`delta=-原数量`、`qty_after=0` 流水（与 `/api/reconcile` 100% 账实一致）；当 `mode == "add"` 且 `qty == 0` 时视为无改动跳过。
+   - 幂等与快照：遇到已提交过的 `request_id` 直接返回首次响应并附 `"deduplicated": true`，绝不重复累加记账、不重复打快照；正常提交整批仅生成 1 份自动快照（摘要 `截图录入 <物品名>（<applied> 处）`；全部无改动时返回 `unchanged: true` 不打空快照）。
+   - 成功返回：`{ok: true, request_id, deduplicated: bool, character_id, character, item_id, item_name, unbound, applied, cleared, unchanged_count, unchanged, total, results: [{location, hq, mode, action, qty_before, qty_after, unchanged}], retainers_saved, unbound_previous}`。
 
 ## 变更记录
 
@@ -354,3 +399,4 @@
 | 2026-11-24 | 0.12.5 | 补 `/api/recipe/expand` 的 `targets[].hq` 请求字段与 `targets/intermediate/base/summary` 返回结构 |
 | 2026-11-24 | 0.12.5 | 新增清单同步：`recipe_list` 表与 `GET /api/recipe/lists`、`GET /api/recipe/list`、`POST /api/recipe/list/save`、`POST /api/recipe/list/delete`；`base_revision` 冲突 HTTP 409 |
 | 2026-11-24 | 0.12.5 | S2 409 响应补 `error/name/updated_at`，save/delete 共用 |
+| 2026-12-05 | 0.13.0（准备中） | 新增本机专用截图辅助录入接口：`GET /api/ocr/status`、`GET /api/ocr/retainers`、`POST /api/ocr/retainers`、`POST /api/ocr/recognize`、`POST /api/ocr/commit`，以及 `retainer_map` / `ocr_commit_log` 表说明 |
