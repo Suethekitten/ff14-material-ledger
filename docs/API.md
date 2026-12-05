@@ -28,7 +28,7 @@
 - **业务失败多数仍是 HTTP 200**，前端必须看 `ok` 字段，不能只看状态码
 - 参数校验失败时带 `"invalid": true`，HTTP 400
 - 未知接口 404；服务内部异常 500，`error` 以「处理失败：」开头，详情写进 `data\error.log`
-- 写成功后，这些接口会自动打快照：`/api/stock`、`/api/stock/take`、`/api/stock/move`、`/api/stock/update`、`/api/stock/delete`、`/api/undo`、`/api/alias`、`/api/alias/delete`、`/api/cost`、`/api/ocr/commit`（返回 `unchanged: true` 或 `deduplicated: true` 时不打）
+- 写成功后，这些接口会自动打快照：`/api/stock`、`/api/stock/take`、`/api/stock/move`、`/api/stock/update`、`/api/stock/delete`、`/api/undo`、`/api/alias`、`/api/alias/delete`、`/api/cost`、`/api/ocr/commit`、`/api/ocr/retainers`（返回 `unchanged: true` 或 `deduplicated: true` 时不打）
 
 ### 数量
 
@@ -350,7 +350,7 @@
 | `/api/db/restore` | `.db` 文件字节 | 整份覆盖。先校验结构，原库自动备份，失败回滚。返回字段同 `/api/snapshot/restore`：`replaced`、`rolled_back`、`backup`、`stage` |
 | `/api/recipe/rebuild` | — | 重新下载并构建配方表 |
 | `/api/npc/rebuild` | — | 重新下载并构建 NPC 商店表 |
-| `/api/ocr/retainers` | `character_id`、`mappings: [{game_name, location}]`、`replace?`（缺省 `true`） | 保存/更新角色的雇员游戏名绑定表；详见下方「截图辅助录入」 |
+| `/api/ocr/retainers` | `character_id`、`mappings: [{game_name, location}]`、`replace?`（缺省 `true`） | 保存/更新角色的雇员游戏名绑定表；详见下方「截图辅助录入」。快照 |
 | `/api/ocr/recognize` | 查询参数 `character_id?`；请求体为 PNG / JPEG / BMP 截图原始字节（≤20MB） | 只识别不写库，临时文件即用即删；返回结构化待核对表，详见下方「截图辅助录入」 |
 | `/api/ocr/commit` | `request_id`、`character_id`、`item_id?`、`item_name`、`allow_unbound?`、`retainer_mappings?`、`items: [...]` | 原子提交整张截图勾选行与雇员绑定，幂等防重放。快照 |
 
@@ -362,8 +362,8 @@
    - 返回：`{ok: true, available: bool, helper_found: bool, zh_hans_ready: bool, languages: string[], version: string, message: string}`。
    - 组件缺失、被系统拦截或未安装简体中文 OCR 语言包时仍返回 `ok: true, available: false`，由 `message` 给出中文可操作说明。
 
-2. `POST /api/ocr/retainers`（**本机**）：
-   - 请求：`character_id`（正整数）、`mappings: [{game_name, location}]`（也兼容旧别名字段 `retainers`）、`replace?`（布尔，缺省 `true` 全量替换该角色映射；传 `false` 时按增量合并更新，`location` 传空串可解绑该 `game_name`）。
+2. `POST /api/ocr/retainers`（**本机**，快照）：
+   - 请求：`character_id`（正整数，≤ 64 位有符号整数上限且字符串形式不超过 19 位，否则 HTTP 400）、`mappings: [{game_name, location}]`（也兼容旧别名字段 `retainers`）、`replace?`（布尔，缺省 `true` 全量替换该角色映射；传 `false` 时按增量合并更新，`location` 传空串可解绑该 `game_name`；传字符串等其他类型返回 HTTP 400，避免 `"false"` 被误当全量替换）。
    - 校验：`location` 仅允许 `雇员1`–`雇员10`；`game_name` 长度 1–40 且不能是 6 个系统固定行名；同一请求内禁止重复 `game_name` 或把两个不同 `game_name` 绑到同一 `雇员N`（否则 HTTP 400 `{ok:false, invalid:true, error}`）。换绑占用已有槽位时自动优雅解绑原雇员名并在 `unbound_previous[]` 返回。
    - 成功返回：`{ok: true, character_id, retainers: [{game_name, location, sort_order, updated_at}], slots: ["雇员1", …, "雇员10"], unbound_previous: string[]}`。
 
@@ -385,7 +385,8 @@
      - `mode` 仅允许 `set`（缺省）或 `add`；
      - `qty` 必须是 `0`–`MAX_ITEM_QTY` 的 JSON 整数（拒绝空值、布尔、小数、负数、超限或 `"999+"` 字符串，`mode="add"` 累加后超上限同样拒绝）；
      - 当 `mode == "set"` 且 `qty == 0` 时，**必须传 `confirm_zero: true`**，否则拒绝；确认清零时若该格原有正数库存则删除该库存行并写入 `action="clear"`、`delta=-原数量`、`qty_after=0` 流水（与 `/api/reconcile` 100% 账实一致）；当 `mode == "add"` 且 `qty == 0` 时视为无改动跳过。
-   - 幂等与快照：遇到已提交过的 `request_id` 直接返回首次响应并附 `"deduplicated": true`，绝不重复累加记账、不重复打快照；正常提交整批仅生成 1 份自动快照（摘要 `截图录入 <物品名>（<applied> 处）`；全部无改动时返回 `unchanged: true` 不打空快照）。
+   - 幂等与快照：遇到已提交过的 `request_id` 直接返回首次响应并附 `"deduplicated": true`，绝不重复累加记账、不重复打快照；正常提交整批仅生成 1 份自动快照（摘要 `截图录入 <物品名>（<applied> 处）`，只改雇员绑定时附 `+ 雇员绑定 N 条`；库存与雇员绑定都没变化时返回 `unchanged: true` 不打空快照）。幂等窗口为最近 200 次提交，超出窗口的老 `request_id` 会按新请求处理。
+   - `unchanged` 语义：库存没有任何实际改动**且**雇员绑定没有变化时为 `true`（`applied == 0` 但雇员绑定有新变化时为 `false`，并照常打快照）。
    - 成功返回：`{ok: true, request_id, deduplicated: bool, character_id, character, item_id, item_name, unbound, applied, cleared, unchanged_count, unchanged, total, results: [{location, hq, mode, action, qty_before, qty_after, unchanged}], retainers_saved, unbound_previous}`。
 
 ## 变更记录
@@ -400,3 +401,4 @@
 | 2026-11-24 | 0.12.5 | 新增清单同步：`recipe_list` 表与 `GET /api/recipe/lists`、`GET /api/recipe/list`、`POST /api/recipe/list/save`、`POST /api/recipe/list/delete`；`base_revision` 冲突 HTTP 409 |
 | 2026-11-24 | 0.12.5 | S2 409 响应补 `error/name/updated_at`，save/delete 共用 |
 | 2026-12-05 | 0.13.0（准备中） | 新增本机专用截图辅助录入接口：`GET /api/ocr/status`、`GET /api/ocr/retainers`、`POST /api/ocr/retainers`、`POST /api/ocr/recognize`、`POST /api/ocr/commit`，以及 `retainer_map` / `ocr_commit_log` 表说明 |
+| 2026-12-05 | 0.13.0（准备中） | 审查补：`POST /api/ocr/retainers` 也打快照；`replace` 必须布尔、非法 `character_id` 返回 400；`commit` 的 `unchanged` 含雇员绑定变化、幂等窗口 200 次 |

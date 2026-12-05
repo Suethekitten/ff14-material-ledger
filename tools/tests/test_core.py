@@ -1880,5 +1880,77 @@ class CoreDataTest(unittest.TestCase):
             self._stop_http(httpd_loc, thread_loc)
 
 
+    def test_ocr_hardening_char_id_replace_corrupt_png_and_mapping_snapshot(self):
+        snaps: list[str] = []
+        saved_auto = app.auto_snapshot
+        app.auto_snapshot = lambda note="": (snaps.append(note), {"ok": True})[1]
+        try:
+            httpd, thread, port = self._serve_http(app.Handler)
+            try:
+                headers = self._headers(port)
+
+                # 超大位数 / 非法 character_id 一律 400，不允许 500 或 int() 溢出
+                for bad in ("9" * 30, "abc", "-5", "0"):
+                    st, raw = self._http(
+                        port, "GET", f"/api/ocr/retainers?character_id={bad}", headers
+                    )
+                    self.assertEqual(st, 400, bad)
+                    self.assertTrue(json.loads(raw.decode("utf-8"))["invalid"], bad)
+
+                # replace 必须是布尔：字符串 "false" 不能被当成全量替换
+                bad_body = json.dumps({
+                    "character_id": self.char_id,
+                    "mappings": [{"game_name": "测试雇员A", "location": "雇员1"}],
+                    "replace": "false",
+                }).encode("utf-8")
+                st, raw = self._http(port, "POST", "/api/ocr/retainers", headers, bad_body)
+                self.assertEqual(st, 400)
+                self.assertIn("replace", json.loads(raw.decode("utf-8"))["error"])
+                self.assertEqual(snaps, [])
+
+                # 正常保存雇员绑定会打 1 份快照
+                ok_body = json.dumps({
+                    "character_id": self.char_id,
+                    "mappings": [{"game_name": "测试雇员A", "location": "雇员1"}],
+                }).encode("utf-8")
+                st, raw = self._http(port, "POST", "/api/ocr/retainers", headers, ok_body)
+                self.assertEqual(st, 200)
+                self.assertTrue(json.loads(raw.decode("utf-8"))["ok"])
+                self.assertEqual(snaps, ["截图录入 雇员绑定（1 条）"])
+
+                # 坏 PNG 走 400 invalid，不把 zlib/struct 异常泄漏成 500
+                png_hdr = dict(headers, **{"Content-Type": "image/png"})
+                st, raw = self._http(
+                    port, "POST",
+                    f"/api/ocr/recognize?character_id={self.char_id}", png_hdr,
+                    b"\x89PNG\r\n\x1a\n" + b"\x00" * 64,
+                )
+                self.assertEqual(st, 400)
+                self.assertTrue(json.loads(raw.decode("utf-8"))["invalid"])
+
+                # 只改雇员绑定、库存无改动：unchanged=false 且照常打快照
+                snaps.clear()
+                commit_body = json.dumps({
+                    "request_id": "mapping-only-1",
+                    "character_id": self.char_id,
+                    "item_name": "青铜锭",
+                    "items": [{"location": "背包", "qty": 0, "confirm_zero": True}],
+                    "retainer_mappings": [{"game_name": "测试雇员B", "location": "雇员2"}],
+                }).encode("utf-8")
+                st, raw = self._http(port, "POST", "/api/ocr/commit", headers, commit_body)
+                self.assertEqual(st, 200)
+                res = json.loads(raw.decode("utf-8"))
+                self.assertTrue(res["ok"], res)
+                self.assertFalse(res["unchanged"], res)
+                self.assertEqual(res["applied"], 0)
+                self.assertEqual(res["retainers_saved"], 1)
+                self.assertEqual(len(snaps), 1)
+                self.assertIn("雇员绑定", snaps[0])
+            finally:
+                self._stop_http(httpd, thread)
+        finally:
+            app.auto_snapshot = saved_auto
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3033,6 +3033,7 @@ SNAP_AFTER = {
     "/api/alias/delete",
     "/api/cost",
     "/api/ocr/commit",
+    "/api/ocr/retainers",
 }
 _snap_lock = threading.RLock()
 _restore_lock = threading.RLock()
@@ -3135,7 +3136,12 @@ def fmt_slots(qty, stack: int) -> int:
 def snapshot_note(route: str, res: dict) -> str:
     """把这次操作的摘要写进快照备注，方便回溯时看清做了什么。"""
     if route == "/api/ocr/commit":
-        return f"截图录入 {res.get('item_name', '?')}（{res.get('applied', 0)} 处）"
+        note = f"截图录入 {res.get('item_name', '?')}（{res.get('applied', 0)} 处）"
+        if not res.get("applied") and res.get("retainers_saved"):
+            note += f" + 雇员绑定 {res.get('retainers_saved')} 条"
+        return note
+    if route == "/api/ocr/retainers":
+        return f"截图录入 雇员绑定（{len(res.get('retainers') or [])} 条）"
     key = route.rsplit("/", 1)[-1]
     if key == "stock":
         verb = "覆盖" if res.get("action") == "set" else "存入"
@@ -6382,7 +6388,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = ocr_save_retainers(
                     payload.get("character_id"),
                     payload.get("mappings") if "mappings" in payload else payload.get("retainers"),
-                    replace=bool(payload.get("replace", True)),
+                    replace=payload.get("replace", True),
                 )
             elif route == "/api/ocr/commit":
                 result = ocr_commit(payload)
@@ -7301,12 +7307,17 @@ def _ocr_parse_char_id(raw_cid, *, allow_zero: bool = False) -> tuple[int | None
         return None, "缺少有效的 character_id"
     if isinstance(raw_cid, int):
         cid = raw_cid
-    elif isinstance(raw_cid, str) and raw_cid.strip().isdigit():
-        cid = int(raw_cid.strip())
+    elif isinstance(raw_cid, str):
+        text = raw_cid.strip()
+        if not text.isdigit() or len(text) > 19:
+            return None, "缺少有效的 character_id"
+        cid = int(text)
     else:
         return None, "缺少有效的 character_id"
     if cid <= 0:
         return None, "缺少有效的 character_id"
+    if cid > 2**63 - 1:
+        return None, "角色 ID 超出范围"
     return cid, ""
 
 
@@ -7466,6 +7477,8 @@ def ocr_save_retainers(raw_cid, raw_mappings, *, replace: bool = True) -> dict:
     cid, err = _ocr_parse_char_id(raw_cid)
     if err or cid is None:
         return {"ok": False, "invalid": True, "error": err}
+    if not isinstance(replace, bool):
+        return {"ok": False, "invalid": True, "error": "replace 必须是布尔值"}
     validated, map_err = _validate_retainer_mappings(raw_mappings, allow_empty_unbind=True)
     if map_err or validated is None:
         return {"ok": False, "invalid": True, "error": map_err}
@@ -7773,10 +7786,18 @@ def ocr_commit(payload: dict) -> dict:
             return {"ok": False, "error": "角色不存在"}
 
         unbound_prev: list[str] = []
+        retainer_changed = False
         if validated_retainers:
+            before_map = {
+                (r["game_name"], r["location"]) for r in _ocr_retainer_rows(conn, cid)
+            }
             unbound_prev = _apply_retainer_mappings_tx(
                 conn, cid, validated_retainers, replace=False, ts=ts
             )
+            after_map = {
+                (r["game_name"], r["location"]) for r in _ocr_retainer_rows(conn, cid)
+            }
+            retainer_changed = before_map != after_map
 
         applied = 0
         cleared = 0
@@ -7921,7 +7942,7 @@ def ocr_commit(payload: dict) -> dict:
             "applied": applied,
             "cleared": cleared,
             "unchanged_count": unchanged_count,
-            "unchanged": applied == 0,
+            "unchanged": applied == 0 and not retainer_changed,
             "total": total,
             "results": row_results,
             "retainers_saved": sum(1 for _g, loc in validated_retainers if loc),

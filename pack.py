@@ -35,6 +35,7 @@ ALWAYS = [
     "market.py",
     "datasource.py",
     "npc_shop.py",
+    "ocr_assist.py",
     "启动.bat",
     "README.md",
     "测试说明.md",

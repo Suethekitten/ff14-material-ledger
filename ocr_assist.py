@@ -374,6 +374,17 @@ class OcrHelperManager:
                 out_q.put(None)
 
         threading.Thread(target=_reader, name="ff14-ocr-stdout", daemon=True).start()
+
+        def _drain_stderr() -> None:
+            """helper 的 stderr 必须有人读，否则写满管道缓冲会把它自己卡死。"""
+            assert proc.stderr is not None
+            try:
+                for _line in proc.stderr:
+                    pass
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=_drain_stderr, name="ff14-ocr-stderr", daemon=True).start()
         self._proc = proc
         self._proc_path = helper_path
         self._out_queue = out_q
@@ -1307,7 +1318,11 @@ def recognize_holding_image(
     temp_files: list[Path] = []
 
     try:
-        head = image_path.read_bytes()[:16] if image_path.is_file() else b""
+        if image_path.is_file():
+            with image_path.open("rb") as fh:
+                head = fh.read(16)
+        else:
+            head = b""
     except OSError:
         return {"ok": False, "error": "无法读取上传的截图文件"}
 
@@ -1321,6 +1336,15 @@ def recognize_holding_image(
     def _rpc(payload: dict) -> dict:
         return mgr.rpc(payload, res_dir=res_dir, app_dir=app_dir)
 
+    def _load_rgb(path: Path) -> tuple[int, int, list[bytearray]]:
+        """把解码期的各类异常统一成 ValueError，避免 zlib/struct 错误穿透成 500。"""
+        try:
+            return load_png_rgb(path)
+        except _UnsupportedPngVariant:
+            raise
+        except (ValueError, zlib.error, struct.error) as exc:
+            raise ValueError(str(exc)) from exc
+
     try:
         working_png = image_path
         if img_fmt != "png":
@@ -1330,15 +1354,15 @@ def recognize_holding_image(
             working_png = conv_png
 
         try:
-            img_w, img_h, rgb_rows = load_png_rgb(working_png)
+            img_w, img_h, rgb_rows = _load_rgb(working_png)
         except _UnsupportedPngVariant:
             conv_png = Path(tempfile.gettempdir()) / f"ff14_ocr_norm_{os.getpid()}_{time.time_ns()}.png"
             temp_files.append(conv_png)
             _rpc({"id": "conv_png", "type": "to_png", "path": str(working_png), "outPath": str(conv_png)})
             working_png = conv_png
-            img_w, img_h, rgb_rows = load_png_rgb(working_png)
-        except ValueError as exc:
-            return {"ok": False, "invalid": True, "error": f"截图文件损坏或无法解析：{exc}"}
+            img_w, img_h, rgb_rows = _load_rgb(working_png)
+        except ValueError:
+            return {"ok": False, "invalid": True, "error": "截图文件损坏或无法解析，请重新截图后再试"}
 
         full = _rpc({"id": "full", "type": "recognize", "path": str(working_png), "scale": 2.0, "lang": "zh-Hans"})
         st = extract_table_structure(full.get("lines", []), img_h)
