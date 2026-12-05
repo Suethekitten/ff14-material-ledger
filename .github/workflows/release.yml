@@ -74,6 +74,20 @@ jobs:
             throw "游戏数据数量不足，拒绝打包"
           }
 
+      - name: Build OCR helper
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/ocr/build_ocr.ps1 -OutDir build/ocr
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $helper = "build/ocr/ff14-ocr-helper.exe"
+          $notices = "build/ocr/THIRD-PARTY-NOTICES.md"
+          if (-not (Test-Path $helper)) { throw "OCR 组件未生成：$helper" }
+          if (-not (Test-Path $notices)) { throw "OCR 第三方许可声明缺失：$notices" }
+          $sizeMb = (Get-Item $helper).Length / 1048576
+          Write-Host ("OCR helper = {0:N2} MB" -f $sizeMb)
+          if ($sizeMb -lt 5) { throw "OCR 组件体积异常（疑似未完成自包含发布）：$sizeMb MB" }
+
       - name: Build EXE
         shell: pwsh
         run: |
@@ -86,8 +100,11 @@ jobs:
             --add-data "data\items.json;data" `
             --add-data "data\recipe.json;data" `
             --add-data "data\npc_shop.json;data" `
+            --add-data "build\ocr\ff14-ocr-helper.exe;ocr" `
+            --add-data "build\ocr\THIRD-PARTY-NOTICES.md;ocr" `
             app.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 
       - name: Package
         shell: pwsh
@@ -135,6 +152,10 @@ jobs:
             if (-not $ready) { throw "EXE 未在 60 秒内启动" }
             $state = $stateJson | ConvertFrom-Json
             if (-not $state.ok) { throw "EXE /api/state 返回 ok:false" }
+            $ocr = curl.exe --noproxy "*" -s "http://127.0.0.1:8899/api/ocr/status" | ConvertFrom-Json
+            if (-not $ocr.ok) { throw "EXE /api/ocr/status 返回 ok:false" }
+            if (-not $ocr.helper_found) { throw "发布包内没有 ff14-ocr-helper.exe（OCR 组件未打入）" }
+            Write-Host ("ocr available={0} zh_hans_ready={1}" -f $ocr.available, $ocr.zh_hans_ready)
             $html = curl.exe --noproxy "*" -s "http://127.0.0.1:8899/"
             # curl 多行输出在 PowerShell 里是数组，-notmatch 会返回"未匹配行集合"恒为真；用 -not(…-match…) 做存在性判断
             if ($LASTEXITCODE -ne 0 -or -not ($html -match "refreshAfterWrite")) {

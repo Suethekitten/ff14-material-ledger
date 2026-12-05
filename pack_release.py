@@ -59,6 +59,19 @@ def main() -> int:
         if src_doc.exists():
             shutil.copyfile(src_doc, stage / doc)
 
+    # OCR 组件是 v0.13.0 起截图录入的硬依赖，缺了就不该发出去
+    helper = stage / "_internal" / "ocr" / "ff14-ocr-helper.exe"
+    if not helper.is_file():
+        print("发布包里没有 OCR 组件：_internal\\ocr\\ff14-ocr-helper.exe")
+        print("先跑一次 build_exe.bat（会先构建 ff14-ocr-helper.exe 再打包）。")
+        shutil.rmtree(stage, ignore_errors=True)
+        return 1
+
+    # 第三方许可随包可见（组件目录里也有一份）
+    notices = ROOT / "tools" / "ocr" / "THIRD-PARTY-NOTICES.md"
+    if notices.exists():
+        shutil.copyfile(notices, stage / "THIRD-PARTY-NOTICES-OCR.md")
+
     removed = 0
     data_dir = stage / "data"
     if data_dir.exists():
@@ -72,6 +85,11 @@ def main() -> int:
 
     size_mb = zip_path.stat().st_size / 1048576
     shutil.rmtree(stage, ignore_errors=True)
+
+    if size_mb > 50:
+        print(f"发布包 {size_mb:.1f} MB 超过 50 MB 上限，拒绝发布：{zip_path}")
+        zip_path.unlink(missing_ok=True)
+        return 1
 
     print(f"发布包已生成：{zip_path}")
     print(f"版本：v{version}　大小：{size_mb:.1f} MB")
