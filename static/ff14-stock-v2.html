@@ -837,7 +837,7 @@ async function search() {
       $('stat-rows').textContent = fmtNum(S.stock_rows); $('stat-qty').textContent = fmtNum(S.total_qty);
     }
     setPhase(S.items.length === 0 ? 'empty' : 'ok');
-    renderList(); updateResultBar(); updateActiveChips();
+    renderList(); renderDetail(false); updateResultBar(); updateActiveChips();
     batchLoadIcons(S.items);
   } catch (e) { setPhase('error'); showListError(e.message); }
 }
@@ -1106,16 +1106,24 @@ function updateActiveChips() {
 }
 
 // ━━━━━ 详情面板 ━━━━━
+function renderDetail(openMobile) {
+  const it = S.items.find(i => `${i.item_id}-${i.hq ? 'hq' : 'nq'}` === S.selectedItemId);
+  if (!it) {
+    S.selectedItemId = null;
+    $('detail-content').hidden = true; $('detail-empty').hidden = false; $('detail-content').innerHTML = '';
+    $('drawer-body').innerHTML = ''; closeDrawer();
+    return;
+  }
+  const html = buildDetailHTML(it);
+  const isMobile = window.innerWidth <= 768;
+  if (isMobile) { $('drawer-body').innerHTML = html; if (openMobile) openDrawer(); }
+  else { $('detail-empty').hidden = true; $('detail-content').hidden = false; $('detail-content').innerHTML = html; }
+  batchLoadIcons([it]);
+}
 function selectItem(cardId) {
   S.selectedItemId = cardId;
   document.querySelectorAll('.item-card').forEach(c => c.classList.toggle('selected', c.dataset.id === cardId));
-  const it = S.items.find(i => `${i.item_id}-${i.hq ? 'hq' : 'nq'}` === cardId);
-  if (!it) return;
-  const html = buildDetailHTML(it);
-  const isMobile = window.innerWidth <= 768;
-  if (isMobile) { $('drawer-body').innerHTML = html; openDrawer(); }
-  else { $('detail-empty').hidden = true; $('detail-content').hidden = false; $('detail-content').innerHTML = html; }
-  batchLoadIcons([it]);
+  renderDetail(true);
 }
 
 function buildDetailHTML(it) {
